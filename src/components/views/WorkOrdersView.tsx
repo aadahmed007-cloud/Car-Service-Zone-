@@ -7,6 +7,7 @@ import {
 import { useWorkshop } from '../../context/WorkshopContext';
 import { WorkOrder, WorkOrderStatus, WorkOrderService, WorkOrderPart } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
+import { PrintableWorkOrder } from '../shared/PrintableWorkOrder';
 
 interface WorkOrdersViewProps {
   selectedWorkOrderId: string | null;
@@ -71,10 +72,15 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
     });
   };
 
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+
   const handlePrintWorkOrder = () => {
     if (!selectedOrder) return;
-    window.print();
-    if (selectedOrder.status !== 'delivered') {
+    setShowPrintPreview(true);
+  };
+
+  const handleConfirmPrint = () => {
+    if (selectedOrder && selectedOrder.status !== 'delivered') {
       setTimeout(() => {
         setConfirmConfig({
           isOpen: true,
@@ -842,6 +848,14 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
         variant={confirmConfig.variant}
       />
 
+      {selectedOrder && (
+        <PrintableWorkOrder 
+          workOrder={selectedOrder} 
+          isOpen={showPrintPreview}
+          onClose={() => setShowPrintPreview(false)}
+          onConfirmPrint={handleConfirmPrint}
+        />
+      )}
     </div>
   );
 };

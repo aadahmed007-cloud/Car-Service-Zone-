@@ -55,16 +55,19 @@ export const AppContent: React.FC = () => {
     <div className={`min-h-screen bg-[#020617] text-slate-100 flex flex-col font-cairo theme-${themeMode}`}>
       
       {/* Top Navbar */}
-      <Navbar
-        onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
-        onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
-        onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
-        onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
-        setActiveTab={setActiveTab}
-      />
+      <div>
+        <Navbar
+          onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
+          onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+          onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
+          onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
+          setActiveTab={setActiveTab}
+        />
+      </div>
 
       {/* Main Container */}
       <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 gap-6">
+
         
         {/* Desktop Sidebar */}
         <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
@@ -136,7 +139,9 @@ export const AppContent: React.FC = () => {
       </div>
 
       {/* Mobile Footer Navigation */}
-      <FooterNav activeTab={activeTab} setActiveTab={setActiveTab} />
+      <div>
+        <FooterNav activeTab={activeTab} setActiveTab={setActiveTab} />
+      </div>
 
       {/* Modals */}
       <NewWorkOrderModal

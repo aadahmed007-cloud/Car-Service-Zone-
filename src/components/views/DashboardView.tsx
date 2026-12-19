@@ -235,7 +235,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {/* Suggestion 2: Print Report Button */}
           <button
-            onClick={() => window.print()}
+            onClick={() => setTimeout(() => window.print(), 100)}
             className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all active:scale-95"
             title="طباعة تقرير لوحة التحكم الحالي"
           >

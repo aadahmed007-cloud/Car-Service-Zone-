@@ -6,6 +6,7 @@ import {
 import { useWorkshop } from '../../context/WorkshopContext';
 import { Invoice, PaymentMethod } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
+import { PrintableInvoice } from '../shared/PrintableInvoice';
 
 interface InvoicesPaymentsViewProps {
   onOpenInvoiceModal: (workOrderId: string) => void;
@@ -94,14 +95,16 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({ onOp
     return matchesStatus && matchesSearch;
   });
 
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+
   const handlePrintInvoice = () => {
     if (!selectedInvoice) return;
-    
-    // Print invoice
-    window.print();
+    setShowPrintPreview(true);
+  };
 
+  const handleConfirmPrint = () => {
     // If there is an associated work order that is still open, prompt to close maintenance
-    if (linkedWorkOrder && linkedWorkOrder.status !== 'delivered') {
+    if (selectedInvoice && linkedWorkOrder && linkedWorkOrder.status !== 'delivered') {
       setTimeout(() => {
         setConfirmConfig({
           isOpen: true,
@@ -133,7 +136,8 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({ onOp
   };
 
   return (
-    <div className="space-y-6 pb-12">
+    <>
+      <div className="space-y-6 pb-12">
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#0F172A] p-5 rounded-3xl border border-slate-800">
@@ -372,6 +376,15 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({ onOp
         variant={confirmConfig.variant}
       />
 
-    </div>
+      </div>
+      {selectedInvoice && (
+        <PrintableInvoice 
+          invoice={selectedInvoice} 
+          isOpen={showPrintPreview}
+          onClose={() => setShowPrintPreview(false)}
+          onConfirmPrint={handleConfirmPrint}
+        />
+      )}
+    </>
   );
 };

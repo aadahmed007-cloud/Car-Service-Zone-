@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Printer, CheckCircle2, Receipt, Car, User, Clock, AlertCircle, ArrowLeft, Wrench } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
+import { Invoice } from '../../types';
+import { PrintableInvoice } from '../shared/PrintableInvoice';
 
 interface InvoiceModalProps {
   workOrderId: string | null;
@@ -10,11 +12,13 @@ interface InvoiceModalProps {
 }
 
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen, onClose, onInvoiceCreated }) => {
-  const { workOrders, convertWorkOrderToInvoice, updateWorkOrderStatus, settings } = useWorkshop();
+  const { workOrders, invoices, convertWorkOrderToInvoice, updateWorkOrderStatus, settings } = useWorkshop();
   
   // Track modal step: 'preview' (review & issue/print) or 'confirm_close' (prompt to close maintenance)
   const [step, setStep] = useState<'preview' | 'confirm_close'>('preview');
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
+  const [createdInvoice, setCreatedInvoice] = useState<Invoice | null>(null);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   if (!isOpen || !workOrderId) return null;
@@ -22,23 +26,31 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
   const workOrder = workOrders.find(w => w.id === workOrderId);
   if (!workOrder) return null;
 
+  const printedInvoice =
+    (createdInvoiceId ? invoices.find(i => i.id === createdInvoiceId) : null) ||
+    createdInvoice;
+
   const handleIssueAndPrint = () => {
     const inv = convertWorkOrderToInvoice(workOrderId);
-    const invoiceId = inv?.id || `INV-${workOrderId.replace(/\D/g, '')}`;
-    setCreatedInvoiceId(invoiceId);
+    if (!inv) return;
+    setCreatedInvoice(inv);
+    setCreatedInvoiceId(inv.id);
+    setShowPrintPreview(true);
+  };
 
-    // Trigger browser print dialog for invoice
-    setTimeout(() => {
-      window.print();
-    }, 100);
+  const handleConfirmPrint = () => {
+    setStep('confirm_close');
+  };
 
-    // Transition to confirmation step to ask user about closing vehicle maintenance
+  const handleClosePrintPreview = () => {
+    setShowPrintPreview(false);
     setStep('confirm_close');
   };
 
   const handleIssueOnly = () => {
     const inv = convertWorkOrderToInvoice(workOrderId);
     const invoiceId = inv?.id || `INV-${workOrderId.replace(/\D/g, '')}`;
+    setCreatedInvoice(inv);
     setCreatedInvoiceId(invoiceId);
     
     // Transition to confirmation step to ask user about closing vehicle maintenance
@@ -51,6 +63,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
     setTimeout(() => {
       setStep('preview');
       setCreatedInvoiceId(null);
+      setCreatedInvoice(null);
+      setShowPrintPreview(false);
       setSuccessToast(null);
       onInvoiceCreated();
       onClose();
@@ -60,6 +74,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
   const handleKeepWorkOrderOpen = () => {
     setStep('preview');
     setCreatedInvoiceId(null);
+    setCreatedInvoice(null);
+    setShowPrintPreview(false);
     onInvoiceCreated();
     onClose();
   };
@@ -67,13 +83,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
   const handleModalClose = () => {
     setStep('preview');
     setCreatedInvoiceId(null);
+    setCreatedInvoice(null);
+    setShowPrintPreview(false);
     setSuccessToast(null);
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-[#0F172A] border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-5 text-xs text-slate-200 shadow-2xl relative">
+    <>
+      <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+        <div className="bg-[#0F172A] border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-5 text-xs text-slate-200 shadow-2xl relative">
         
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
@@ -247,8 +266,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
           </div>
         )}
 
+        </div>
       </div>
-    </div>
+      {printedInvoice && (
+        <PrintableInvoice 
+          invoice={printedInvoice}
+          isOpen={showPrintPreview}
+          onClose={handleClosePrintPreview}
+          onConfirmPrint={handleConfirmPrint}
+        />
+      )}
+    </>
   );
 };
 
