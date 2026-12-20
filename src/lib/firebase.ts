@@ -1,13 +1,38 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
-googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+function configureGoogleProvider(loginHint?: string): void {
+  const trimmed = loginHint?.trim();
+  const params: Record<string, string> = { prompt: 'select_account' };
+  if (trimmed) {
+    params['login_hint'] = trimmed;
+  }
+  googleAuthProvider.setCustomParameters(params);
+}
+
+export const signInWithGoogle = (loginHint?: string) => {
+  configureGoogleProvider(loginHint);
+  return signInWithPopup(auth, googleAuthProvider);
+};
+
+export const signInWithGoogleRedirect = (loginHint?: string) => {
+  configureGoogleProvider(loginHint);
+  return signInWithRedirect(auth, googleAuthProvider);
+};
+
+export const completeGoogleRedirect = () => getRedirectResult(auth);
 export const logOut = () => signOut(auth);
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {

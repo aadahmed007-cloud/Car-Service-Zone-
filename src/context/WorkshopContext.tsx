@@ -20,7 +20,7 @@ import {
   PaymentMethod,
   AuthUserProfile,
 } from '../types';
-import { auth, authFetch, logOut } from '../lib/firebase';
+import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
 
 const DEFAULT_SETTINGS: WorkshopSettings = {
   name: 'Car Service Zone',
@@ -242,6 +242,32 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [loadBootstrap, showError]);
 
   useEffect(() => {
+    let isMounted = true;
+
+    void completeGoogleRedirect()
+      .then((result) => {
+        if (!isMounted) return;
+        let hadPendingRedirect = false;
+        try {
+          hadPendingRedirect = window.sessionStorage.getItem('csz_redirect_pending') === '1';
+          window.sessionStorage.removeItem('csz_redirect_pending');
+        } catch {
+          // ignore storage errors
+        }
+        if (hadPendingRedirect && !result?.user && !auth.currentUser) {
+          setAuthError('المتصفح الحالي يقيّد إكمال الدخول التلقائي. يرجى الضغط على (⋮) بالأعلى واختيار «فتح في Chrome» ثم المحاولة مجدداً.');
+        }
+      })
+      .catch(() => {
+        if (!isMounted) return;
+        try {
+          window.sessionStorage.removeItem('csz_redirect_pending');
+        } catch {
+          // ignore storage errors
+        }
+        setAuthError('تعذّر إتمام تسجيل الدخول عبر إعادة التوجيه. جرّب فتح الرابط في متصفح Chrome مباشرة.');
+      });
+
     const unsubscribe = onAuthStateChanged(
       auth,
       async (fbUser) => {
@@ -267,7 +293,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setIsAuthLoading(false);
       },
     );
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, [clearWorkspaceState, loadBootstrap]);
 
   const signOutUser = async () => {

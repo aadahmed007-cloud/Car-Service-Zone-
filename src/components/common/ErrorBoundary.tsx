@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
 
@@ -103,7 +104,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </button>
           </div>
 
-          {this.state.errorMessage && (
+          {import.meta.env.DEV && this.state.errorMessage && (
             <div className="pt-2 border-t border-slate-800 text-right">
               <button
                 type="button"
