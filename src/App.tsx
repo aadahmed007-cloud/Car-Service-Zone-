@@ -5,6 +5,7 @@ import { LoginScreen } from './components/auth/LoginScreen';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { FooterNav } from './components/layout/FooterNav';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 // Views
 import { DashboardView } from './components/views/DashboardView';
@@ -88,6 +89,7 @@ export const AppContent: React.FC = () => {
 
         {/* Main Workspace Dynamic Area */}
         <main className="flex-1 min-w-0">
+          <ErrorBoundary resetKey={activeTab} scopeLabel="هذه الصفحة">
           {activeTab === 'dashboard' && (
             <DashboardView
               setActiveTab={setActiveTab}
@@ -149,6 +151,7 @@ export const AppContent: React.FC = () => {
           {activeTab === 'settings' && currentRole === 'owner' && (
             <SettingsView />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -221,9 +224,11 @@ export const AppContent: React.FC = () => {
 
 export function App() {
   return (
-    <WorkshopProvider>
-      <AppContent />
-    </WorkshopProvider>
+    <ErrorBoundary scopeLabel="التطبيق">
+      <WorkshopProvider>
+        <AppContent />
+      </WorkshopProvider>
+    </ErrorBoundary>
   );
 }
 

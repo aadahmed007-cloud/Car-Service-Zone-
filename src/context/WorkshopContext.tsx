@@ -149,8 +149,12 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [toastError, setToastError] = useState<string | null>(null);
 
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('csz_theme');
-    return saved === 'dark' || saved === 'light' ? saved : 'light';
+    try {
+      const saved = window.localStorage.getItem('csz_theme');
+      return saved === 'dark' || saved === 'light' ? saved : 'light';
+    } catch {
+      return 'light';
+    }
   });
 
   const [settings, setSettings] = useState<WorkshopSettings>(DEFAULT_SETTINGS);
@@ -168,7 +172,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [users, setUsers] = useState<User[]>([]);
 
   useEffect(() => {
-    localStorage.setItem('csz_theme', themeMode);
+    try {
+      window.localStorage.setItem('csz_theme', themeMode);
+    } catch {
+      // Ignore storage errors in restricted iframes or private browsing
+    }
   }, [themeMode]);
 
   const showError = useCallback((msg: string) => {
@@ -204,6 +212,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       throw new Error(msg);
     }
     const payload = await res.json();
+    if (!payload || !payload.user || !payload.data) {
+      throw new Error('استجابة غير صالحة من الخادم. يرجى المحاولة مرة أخرى.');
+    }
     setAuthUser(payload.user);
     const d = payload.data;
     setSettings(d.settings || DEFAULT_SETTINGS);
@@ -231,23 +242,31 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [loadBootstrap, showError]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      setIsAuthLoading(true);
-      setAuthError(null);
-      if (!fbUser) {
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (fbUser) => {
+        setIsAuthLoading(true);
+        setAuthError(null);
+        if (!fbUser) {
+          clearWorkspaceState();
+          setIsAuthLoading(false);
+          return;
+        }
+        try {
+          await loadBootstrap();
+        } catch (err) {
+          setAuthError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات حسابك.');
+          clearWorkspaceState();
+        } finally {
+          setIsAuthLoading(false);
+        }
+      },
+      () => {
+        setAuthError('تعذّر التحقق من حالة تسجيل الدخول. يرجى إعادة تحميل الصفحة.');
         clearWorkspaceState();
         setIsAuthLoading(false);
-        return;
-      }
-      try {
-        await loadBootstrap();
-      } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات حسابك.');
-        clearWorkspaceState();
-      } finally {
-        setIsAuthLoading(false);
-      }
-    });
+      },
+    );
     return () => unsubscribe();
   }, [clearWorkspaceState, loadBootstrap]);
 
