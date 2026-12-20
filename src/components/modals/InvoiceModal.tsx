@@ -30,8 +30,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
     (createdInvoiceId ? invoices.find(i => i.id === createdInvoiceId) : null) ||
     createdInvoice;
 
-  const handleIssueAndPrint = () => {
-    const inv = convertWorkOrderToInvoice(workOrderId);
+  const handleIssueAndPrint = async () => {
+    const inv = await convertWorkOrderToInvoice(workOrderId);
     if (!inv) return;
     setCreatedInvoice(inv);
     setCreatedInvoiceId(inv.id);
@@ -47,12 +47,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
     setStep('confirm_close');
   };
 
-  const handleIssueOnly = () => {
-    const inv = convertWorkOrderToInvoice(workOrderId);
-    const invoiceId = inv?.id || `INV-${workOrderId.replace(/\D/g, '')}`;
+  const handleIssueOnly = async () => {
+    const inv = await convertWorkOrderToInvoice(workOrderId);
+    if (!inv) return;
     setCreatedInvoice(inv);
-    setCreatedInvoiceId(invoiceId);
-    
+    setCreatedInvoiceId(inv.id);
+
     // Transition to confirmation step to ask user about closing vehicle maintenance
     setStep('confirm_close');
   };

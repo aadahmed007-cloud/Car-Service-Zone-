@@ -5,12 +5,14 @@ import {
   Users, UserPlus, Trash2, Edit3, Wrench, Eraser, ImagePlus, X, AlertTriangle
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
+import type { UserRole } from '../../types';
+import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 export const SettingsView: React.FC = () => {
-  const { 
-    settings, updateSettings, resetAllData, clearAllDemoData, exportDatabase, importDatabase,
+  const {
+    settings, updateSettings, uploadLogo, clearAllDemoData, exportDatabase, importDatabase,
     customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices, expenses,
-    users, addUser, updateUser, deleteUser
+    users, addUser, updateUser, deleteUser, activityLogs, securityAlertCount
   } = useWorkshop();
 
   const [form, setForm] = useState(settings);
@@ -26,7 +28,13 @@ export const SettingsView: React.FC = () => {
   const logoFileInputRef = useRef<HTMLInputElement>(null);
 
   // Technicians management state
-  const [techForm, setTechForm] = useState({ name: '', phone: '', username: '', role: 'owner' as any, isActive: true });
+  const [techForm, setTechForm] = useState<{ name: string; phone: string; username: string; role: UserRole; isActive: boolean }>({
+    name: '',
+    phone: '',
+    username: '',
+    role: 'technician',
+    isActive: true,
+  });
   const [editingTechId, setEditingTechId] = useState<string | null>(null);
   const [showTechForm, setShowTechForm] = useState(false);
 
@@ -35,8 +43,8 @@ export const SettingsView: React.FC = () => {
     isOpen: boolean;
     title: string;
     description: string;
-    actionType: 'clear_all' | 'restore_demo' | 'restore_backup' | 'delete_user' | null;
-    pendingData?: any;
+    actionType: 'clear_all' | 'restore_backup' | 'delete_user' | null;
+    pendingData?: unknown;
     targetId?: string;
   }>({
     isOpen: false,
@@ -58,19 +66,19 @@ export const SettingsView: React.FC = () => {
     }, 4500);
   };
 
-  const executeConfirmAction = () => {
+  const executeConfirmAction = async () => {
     if (confirmModal.actionType === 'clear_all') {
-      clearAllDemoData();
-      showToast('تم تصفير كافة البيانات بنجاح! التطبيق الآن نظيف وجاهز لاستقبال بيانات ورشتك الحقيقية.', 'success');
-    } else if (confirmModal.actionType === 'restore_demo') {
-      resetAllData();
-      showToast('تمت استعادة البيانات التوضيحية الافتراضية بنجاح.', 'success');
+      const ok = await clearAllDemoData();
+      if (ok) {
+        showToast('تم تصفير كافة البيانات بنجاح! التطبيق الآن نظيف وجاهز لاستقبال بيانات ورشتك الحقيقية.', 'success');
+      }
     } else if (confirmModal.actionType === 'restore_backup' && confirmModal.pendingData) {
-      const success = importDatabase(confirmModal.pendingData);
-      if (success) {
+      const result = await importDatabase(confirmModal.pendingData);
+      if (result.ok) {
+        setImportStatus('تم التحقق من النسخة الاحتياطية واستعادتها إلى قاعدة البيانات بنجاح.');
         showToast('تمت استعادة قاعدة البيانات بنجاح من النسخة الاحتياطية.', 'success');
       } else {
-        showToast('تعذر استيراد ملف النسخة الاحتياطية. يرجى التأكد من صحة التنسيق.', 'error');
+        showToast(result.error || 'تعذر استيراد ملف النسخة الاحتياطية. يرجى التأكد من صحة التنسيق.', 'error');
       }
     } else if (confirmModal.actionType === 'delete_user' && confirmModal.targetId) {
       deleteUser(confirmModal.targetId);
@@ -79,32 +87,38 @@ export const SettingsView: React.FC = () => {
     setConfirmModal({ isOpen: false, title: '', description: '', actionType: null });
   };
 
+  const ALLOWED_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      showToast('يرجى اختيار ملف صورة صالح (PNG, JPG, WEBP, SVG...)', 'error');
+    if (!ALLOWED_LOGO_TYPES.includes(file.type)) {
+      showToast('يسمح فقط بصور PNG أو JPG أو WEBP أو GIF (ممنوع SVG لحماية النظام).', 'error');
+      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
       return;
     }
 
-    if (file.size > 3 * 1024 * 1024) {
-      showToast('حجم الصورة كبير جداً. يرجى اختيار صورة أقل من 3 ميجابايت.', 'error');
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('حجم الصورة كبير جداً. الحد الأقصى المسموح به هو 2 ميجابايت.', 'error');
+      if (logoFileInputRef.current) logoFileInputRef.current.value = '';
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const result = event.target?.result as string;
-      if (result) {
-        setForm(prev => ({ ...prev, logoUrl: result }));
-        updateSettings({ ...form, logoUrl: result });
-        showToast('تم تحديث صورة الشعار وتطبيقها بنجاح!', 'success');
+      if (!result) return;
+      const uploaded = await uploadLogo(result);
+      if (uploaded.ok && uploaded.logoUrl) {
+        setForm(prev => ({ ...prev, logoUrl: uploaded.logoUrl }));
+        showToast('تم التحقق من الصورة وحفظ الشعار بأمان على الخادم!', 'success');
+      } else {
+        showToast(uploaded.error || 'تم رفض الصورة لعدم مطابقتها معايير الأمان.', 'error');
       }
     };
     reader.readAsDataURL(file);
 
-    // Reset file input value so re-selecting same or new file triggers onChange
     if (logoFileInputRef.current) {
       logoFileInputRef.current.value = '';
     }
@@ -112,38 +126,53 @@ export const SettingsView: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    updateSettings(form);
-    showToast('تم حفظ إعدادات الورشة والشعار بنجاح.', 'success');
+    const rawLogo = (form.logoUrl || '').trim();
+    if (rawLogo && !sanitizeLogoUrl(rawLogo)) {
+      showToast('رابط الشعار غير آمن أو غير مدعوم. استخدم رابط https/http أو ارفع صورة PNG/JPG/WEBP.', 'error');
+      return;
+    }
+    updateSettings({ ...form, logoUrl: rawLogo });
+    showToast('تم حفظ إعدادات الورشة بنجاح.', 'success');
   };
 
-  const handleExport = () => {
-    exportDatabase();
-    setExportSuccess(true);
-    setTimeout(() => setExportSuccess(false), 4000);
+  const handleExport = async () => {
+    const ok = await exportDatabase();
+    if (ok) {
+      setExportSuccess(true);
+      setTimeout(() => setExportSuccess(false), 4000);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح به (10 ميجابايت).', 'error');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const json = JSON.parse(event.target?.result as string);
+        if (!json || typeof json !== 'object' || Array.isArray(json)) {
+          throw new Error('invalid');
+        }
         setConfirmModal({
           isOpen: true,
           title: 'استعادة ملف النسخة الاحتياطية',
-          description: 'هل أنت متأكد من استعادة كافة بيانات الورشة من هذه النسخة الاحتياطية؟ سيتم تحديث وتحديث سجلات الورشة بهذه البيانات.',
+          description: 'سيتم فحص بنية الملف وأنواع الحقول على الخادم قبل الاستعادة. هل أنت متأكد من المتابعة؟',
           actionType: 'restore_backup',
           pendingData: json
         });
-      } catch (err) {
+      } catch {
         showToast('ملف غير صالح. يرجى اختيار ملف JSON صحيح مسبق تصديره من النظام.', 'error');
       }
     };
     reader.readAsText(file);
 
-    // Reset input
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -179,11 +208,11 @@ export const SettingsView: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="sm:col-span-2 bg-slate-900/60 p-5 rounded-2xl border border-slate-800 flex flex-col sm:flex-row items-center gap-5">
             <div className="relative group w-24 h-24 rounded-2xl bg-slate-950 border border-slate-700/80 overflow-hidden flex items-center justify-center shrink-0 shadow-lg">
-              {form.logoUrl ? (
-                <img 
-                  src={form.logoUrl} 
-                  alt="شعار المركز" 
-                  className="w-full h-full object-contain p-1" 
+              {sanitizeLogoUrl(form.logoUrl) ? (
+                <img
+                  src={sanitizeLogoUrl(form.logoUrl)}
+                  alt="شعار المركز"
+                  className="w-full h-full object-contain p-1"
                   referrerPolicy="no-referrer"
                 />
               ) : (
@@ -211,12 +240,12 @@ export const SettingsView: React.FC = () => {
                 )}
               </div>
 
-              <input 
-                type="file" 
-                ref={logoFileInputRef} 
-                onChange={handleLogoUpload} 
-                accept="image/*" 
-                className="hidden" 
+              <input
+                type="file"
+                ref={logoFileInputRef}
+                onChange={handleLogoUpload}
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="hidden"
               />
 
               <div className="flex flex-wrap items-center gap-2">
@@ -679,63 +708,74 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* System Clean & Reset Options */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Option 1: Clear all demo data for live start */}
-        <div className="bg-[#0F172A] border border-orange-500/30 bg-gradient-to-br from-slate-900 to-orange-950/20 rounded-3xl p-6 flex flex-col justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-orange-400 font-bold text-sm mb-1">
-              <Eraser className="w-5 h-5" />
-              <h4>تصفير النظام ومسح جميع البيانات التجريبية</h4>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              يقوم هذا الخيار بمسح كافة العملاء، السيارات، كروت الصيانة، المخزون، الفواتير، والمصروفات لتفريغ الورشة تماماً واستلام النظام جديداً ونظيفاً لبدء العمل الحقيقي.
-            </p>
-          </div>
+      {/* Security & Activity Audit Log Card (Owner Only) */}
+      <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <Shield className="w-4 h-4 text-emerald-400" /> سجل النشاط والأمان
+          </h3>
+          {securityAlertCount > 0 && (
+            <span className="px-2.5 py-1 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 text-[11px] font-bold">
+              {securityAlertCount} تنبيه أمني
+            </span>
+          )}
+        </div>
+        <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60 text-xs">
+          {activityLogs.length === 0 ? (
+            <p className="text-slate-500 py-4 text-center">لا توجد أحداث مسجلة بعد.</p>
+          ) : (
+            activityLogs.slice(0, 25).map((log) => (
+              <div key={log.id} className="py-2.5 flex items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-bold ${
+                        log.severity === 'critical'
+                          ? 'text-red-400'
+                          : log.severity === 'warning'
+                            ? 'text-amber-400'
+                            : 'text-slate-200'
+                      }`}
+                    >
+                      {log.action}
+                    </span>
+                    <span className="text-[10px] text-slate-500">({log.userName})</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">{log.details}</p>
+                </div>
+                <span className="text-[10px] text-slate-500 font-mono shrink-0">{log.timestamp}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
 
-          <button
-            onClick={() => {
-              setConfirmModal({
-                isOpen: true,
-                title: 'تصفير النظام ومسح جميع البيانات التجريبية',
-                description: 'تنبيه هام جداً:\n\nهل أنت متأكد من مسح كافة العملاء، السيارات، كروت الصيانة، المخزون، الفواتير، والمصروفات لبدء التشغيل الحقيقي للورشة؟\nلا يمكن التراجع عن هذه الخطوة.',
-                actionType: 'clear_all'
-              });
-            }}
-            className="flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs px-5 py-2.5 rounded-2xl cursor-pointer shadow-lg shadow-orange-500/10 transition-all"
-          >
-            <Eraser className="w-4 h-4" />
-            <span>تصفير ومسح كافة البيانات الحالية (تفريغ النظام)</span>
-          </button>
+      {/* System Clean Option */}
+      <div className="bg-[#0F172A] border border-orange-500/30 bg-gradient-to-br from-slate-900 to-orange-950/20 rounded-3xl p-6 flex flex-col justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-orange-400 font-bold text-sm mb-1">
+            <Eraser className="w-5 h-5" />
+            <h4>تصفير النظام ومسح جميع البيانات التشغيلية</h4>
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            يقوم هذا الخيار بمسح كافة العملاء، السيارات، كروت الصيانة، المخزون، الفواتير، والمصروفات داخل قاعدة البيانات لبدء العمل النظيف مع الإبقاء على حساب المالك والإعدادات.
+          </p>
         </div>
 
-        {/* Option 2: Restore mock demo data */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 flex flex-col justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-slate-300 font-bold text-sm mb-1">
-              <RefreshCw className="w-4 h-4 text-slate-400" />
-              <h4>استعادة البيانات التجريبية الافتراضية</h4>
-            </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              إعادة ضبط كافة القوائم والتغييرات واستعادة السجلات التجريبية النموذجية لاختبار مزايا وتنسيقات النظام.
-            </p>
-          </div>
-
-          <button
-            onClick={() => {
-              setConfirmModal({
-                isOpen: true,
-                title: 'استعادة البيانات التجريبية الافتراضية',
-                description: 'هل أنت متأكد من إعادة استعادة البيانات النموذجية الافتراضية للورشة؟',
-                actionType: 'restore_demo'
-              });
-            }}
-            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-bold text-xs px-4 py-2.5 rounded-2xl cursor-pointer transition-all"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>استعادة الأمثلة الافتراضية</span>
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            setConfirmModal({
+              isOpen: true,
+              title: 'تصفير النظام ومسح جميع البيانات',
+              description: 'تنبيه هام جداً:\n\nهل أنت متأكد من مسح كافة العملاء، السيارات، كروت الصيانة، المخزون، الفواتير، والمصروفات من قاعدة البيانات؟\nلا يمكن التراجع عن هذه الخطوة.',
+              actionType: 'clear_all'
+            });
+          }}
+          className="flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-extrabold text-xs px-5 py-2.5 rounded-2xl cursor-pointer shadow-lg shadow-orange-500/10 transition-all w-fit"
+        >
+          <Eraser className="w-4 h-4" />
+          <span>تصفير ومسح كافة البيانات الحالية</span>
+        </button>
       </div>
 
       {/* Confirmation Modal Component */}

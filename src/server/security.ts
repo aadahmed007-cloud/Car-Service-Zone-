@@ -1,0 +1,155 @@
+import crypto from 'node:crypto';
+import type { Request, Response, NextFunction } from 'express';
+import { db } from '../db/index.ts';
+import { activityLogs } from '../db/schema.ts';
+
+export type LogSeverity = 'info' | 'warning' | 'critical';
+
+const suspiciousCounter = new Map<string, { count: number; firstSeen: number }>();
+const SUSPICIOUS_WINDOW_MS = 10 * 60 * 1000;
+const SUSPICIOUS_THRESHOLD = 5;
+
+function redactSensitiveText(input: string): string {
+  return input
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/(password|token|secret|apiKey|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .slice(0, 500);
+}
+
+export function getClientIp(req: Request): string {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  return String(ip).slice(0, 64);
+}
+
+export async function logSecurityEvent(params: {
+  workspaceId?: number | null;
+  userId?: number | null;
+  userName: string;
+  action: string;
+  details: string;
+  severity?: LogSeverity;
+  ipAddress?: string;
+}): Promise<void> {
+  try {
+    const severity = params.severity ?? 'info';
+    const ip = params.ipAddress ?? 'unknown';
+
+    if (severity === 'warning' || severity === 'critical') {
+      const now = Date.now();
+      const key = `${ip}:${params.action}`;
+      const existing = suspiciousCounter.get(key);
+      if (!existing || now - existing.firstSeen > SUSPICIOUS_WINDOW_MS) {
+        suspiciousCounter.set(key, { count: 1, firstSeen: now });
+      } else {
+        existing.count += 1;
+        if (existing.count === SUSPICIOUS_THRESHOLD) {
+          console.warn(
+            `[SECURITY ALERT] Repeated suspicious event (${existing.count}x): action=${params.action} ip=${ip}`,
+          );
+        }
+      }
+      // Prevent unbounded memory growth
+      if (suspiciousCounter.size > 2000) {
+        for (const [k, v] of suspiciousCounter.entries()) {
+          if (now - v.firstSeen > SUSPICIOUS_WINDOW_MS) suspiciousCounter.delete(k);
+        }
+      }
+    }
+
+    await db.insert(activityLogs).values({
+      id: `log-${crypto.randomUUID()}`,
+      workspaceId: params.workspaceId ?? null,
+      userId: params.userId ?? null,
+      userName: redactSensitiveText(params.userName).slice(0, 120),
+      action: redactSensitiveText(params.action).slice(0, 120),
+      details: redactSensitiveText(params.details),
+      severity,
+      ipAddress: ip,
+      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
+    });
+  } catch (err) {
+    console.error('Failed to persist security audit log:', err instanceof Error ? err.message : 'unknown error');
+  }
+}
+
+export function buildAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const appUrl = process.env['APP_URL'];
+  if (appUrl && appUrl !== 'MY_APP_URL') {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // ignore invalid placeholder
+    }
+  }
+  const extra = process.env['ALLOWED_ORIGINS'];
+  if (extra) {
+    for (const part of extra.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      try {
+        origins.add(new URL(trimmed).origin);
+      } catch {
+        // ignore invalid origin
+      }
+    }
+  }
+  // Always allow local dev origins outside production
+  if (process.env['NODE_ENV'] !== 'production') {
+    origins.add('http://localhost:3000');
+    origins.add('http://127.0.0.1:3000');
+    origins.add('http://localhost:5173');
+    origins.add('http://127.0.0.1:5173');
+  }
+  return origins;
+}
+
+/**
+ * Defense-in-depth Origin/CSRF guard on state-changing API requests.
+ * Rejects cross-origin browser mutations from untrusted origins.
+ */
+export function enforceSameOriginForMutations(allowedOrigins: Set<string>) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const origin = req.headers.origin;
+    if (!origin) {
+      // Non-browser API clients / same-origin fetch without Origin header still require Bearer JWT
+      next();
+      return;
+    }
+    const requestHost = req.get('host');
+    const isSameHost =
+      requestHost &&
+      (() => {
+        try {
+          return new URL(origin).host === requestHost;
+        } catch {
+          return false;
+        }
+      })();
+
+    if (isSameHost || allowedOrigins.has(origin)) {
+      next();
+      return;
+    }
+
+    void logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'رفض طلب خارجي (CSRF)',
+      details: `تم رفض طلب ${req.method} ${req.path} من مصدر غير مصرح به`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+    res.status(403).json({ error: 'تم رفض الطلب: مصدر غير مصرح به.' });
+  };
+}
+
+export function sanitizeHttpError(error: unknown, fallback = 'حدث خطأ غير متوقع في الخادم. يرجى المحاولة لاحقاً.'): string {
+  if (error instanceof Error && error.message && /^[\u0600-\u06FF0-9\s.,:()/\-_]+$/.test(error.message)) {
+    return error.message;
+  }
+  return fallback;
+}

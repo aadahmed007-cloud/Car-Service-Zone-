@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { 
-  Wrench, Search, Bell, Moon, Sun, UserCheck, Shield, 
-  CheckCircle2, AlertTriangle, FileText, ChevronDown, Car, UserPlus, Truck
+import {
+  Wrench, Search, Bell, Moon, Sun, Shield,
+  AlertTriangle, FileText, UserPlus, Truck, LogOut
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { UserRole } from '../../types';
+import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 interface NavbarProps {
   onOpenNewWorkOrder: () => void;
@@ -14,16 +15,16 @@ interface NavbarProps {
   setActiveTab?: (tab: string) => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ 
+export const Navbar: React.FC<NavbarProps> = ({
   onOpenNewWorkOrder,
   onSelectWorkOrder,
   onOpenNewCustomer,
   onOpenNewSupplier,
   setActiveTab
 }) => {
-  const { 
-    currentRole, activeUserName, themeMode, toggleTheme, 
-    settings, notifications, markAllNotificationsRead, workOrders, vehicles, customers 
+  const {
+    currentRole, activeUserName, themeMode, toggleTheme, signOutUser,
+    settings, notifications, markAllNotificationsRead, workOrders, vehicles, customers
   } = useWorkshop();
 
   const [showNotifications, setShowNotifications] = useState(false);
@@ -31,13 +32,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showSearchResults, setShowSearchResults] = useState(false);
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
+  const safeLogoUrl = sanitizeLogoUrl(settings.logoUrl);
 
   const roleLabels: Record<UserRole, { label: string; bg: string; text: string }> = {
     owner: { label: 'مالك / مدير الورشة', bg: 'bg-orange-500/20', text: 'text-orange-400' },
+    accountant: { label: 'محاسب', bg: 'bg-blue-500/20', text: 'text-blue-400' },
+    receptionist: { label: 'موظف استقبال', bg: 'bg-emerald-500/20', text: 'text-emerald-400' },
+    technician: { label: 'فني صيانة', bg: 'bg-purple-500/20', text: 'text-purple-400' },
   };
 
   // Quick search results
-  const matchingWorkOrders = searchQuery.trim() ? workOrders.filter(w => 
+  const matchingWorkOrders = searchQuery.trim() ? workOrders.filter(w =>
     w.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
     w.customerName.includes(searchQuery) ||
     w.plateNumber.includes(searchQuery) ||
@@ -58,7 +63,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header className="sticky top-0 z-40 bg-[#0F172A]/90 backdrop-blur-md border-b border-slate-800 text-slate-100 no-print">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        
+
         {/* Right Section: Workshop Brand Logo */}
         <button
           type="button"
@@ -67,11 +72,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           title="الرئيسية - العودة للوحة التحكم"
         >
           <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-700/80 overflow-hidden flex items-center justify-center text-white shadow-lg shadow-black/40 shrink-0 group-hover:border-orange-500/50 transition-colors">
-            {settings.logoUrl ? (
-              <img 
-                src={settings.logoUrl} 
-                alt="Car Service Zone Logo" 
-                className="w-full h-full object-cover" 
+            {safeLogoUrl ? (
+              <img
+                src={safeLogoUrl}
+                alt="Car Service Zone Logo"
+                className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
               />
             ) : (
@@ -262,14 +267,22 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* User Profile Avatar */}
           <div className="hidden sm:flex items-center gap-2 pr-2 border-r border-slate-800">
             <div className="w-8 h-8 rounded-full bg-slate-800 border border-orange-500/40 flex items-center justify-center text-xs font-bold text-orange-400">
-              {activeUserName.charAt(0)}
+              {(activeUserName || 'م').charAt(0)}
             </div>
             <div className="text-right hidden xl:block">
               <span className="block text-xs font-bold text-slate-200">{activeUserName}</span>
               <span className="text-[10px] text-emerald-400 flex items-center gap-1 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" /> متصل
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> متصل
               </span>
             </div>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-red-500/40 hover:text-red-400 text-slate-400 transition-colors cursor-pointer"
+              title="تسجيل الخروج"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
 
         </div>

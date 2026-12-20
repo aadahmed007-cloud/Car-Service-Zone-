@@ -1,0 +1,197 @@
+import 'dotenv/config';
+import path from 'node:path';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import { apiRouter, publicLogoRouter } from './src/server/apiRouter.ts';
+import { buildAllowedOrigins, enforceSameOriginForMutations, getClientIp, logSecurityEvent } from './src/server/security.ts';
+
+const PORT = Number(process.env['PORT'] || 3000);
+const isProduction = process.env['NODE_ENV'] === 'production';
+
+// Fail closed in production when core database environment variables are missing
+if (isProduction) {
+  const requiredVars = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'];
+  const missing = requiredVars.filter((name) => !process.env[name]);
+  if (missing.length > 0) {
+    console.error('Missing required runtime environment variables:', missing.join(', '));
+    process.exit(1);
+  }
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Enforce HTTPS redirect behind reverse proxy in production
+if (isProduction) {
+  app.use((req, res, next) => {
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto === 'http') {
+      const host = req.headers.host;
+      if (host) {
+        res.redirect(301, `https://${host}${req.originalUrl}`);
+        return;
+      }
+    }
+    next();
+  });
+}
+
+// Security headers (CSP, HSTS, nosniff, referrer policy, frame-ancestors compatible with AI Studio preview & popups)
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: isProduction
+          ? ["'self'", 'https://apis.google.com', 'https://www.gstatic.com']
+          : ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'https://apis.google.com', 'https://www.gstatic.com'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:', 'http:'],
+        connectSrc: [
+          "'self'",
+          'https://identitytoolkit.googleapis.com',
+          'https://securetoken.googleapis.com',
+          'https://www.googleapis.com',
+          'https://firebase.googleapis.com',
+          'https://apis.google.com',
+        ],
+        frameSrc: [
+          "'self'",
+          'https://*.firebaseapp.com',
+          'https://accounts.google.com',
+        ],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: [
+          "'self'",
+          'https://aistudio.google.com',
+          'https://*.google.com',
+          'https://*.googleusercontent.com',
+          'https://*.run.app',
+        ],
+        upgradeInsecureRequests: isProduction ? [] : null,
+      },
+    },
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    crossOriginEmbedderPolicy: false,
+    hsts: isProduction
+      ? { maxAge: 31536000, includeSubDomains: true, preload: false }
+      : false,
+    frameguard: false, // Controlled explicitly via CSP frame-ancestors for iframe preview support
+    noSniff: true,
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  }),
+);
+
+// Block access to exposed sensitive/internal paths before any static handler
+const BLOCKED_PATH_RE = /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db|node_modules)(?:\/|$)|\.(?:sql|bak|log|env)$/i;
+app.use((req, res, next) => {
+  if (BLOCKED_PATH_RE.test(req.path)) {
+    res.status(404).end();
+    return;
+  }
+  next();
+});
+
+// Strict CORS allowlist (never '*' with authenticated APIs)
+const allowedOrigins = buildAllowedOrigins();
+app.use(
+  '/api',
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: false, // Auth uses explicit Bearer ID tokens, never cross-site cookies
+    maxAge: 600,
+  }),
+);
+
+// Defense-in-depth Origin/CSRF guard on state-changing API calls
+app.use('/api', enforceSameOriginForMutations(allowedOrigins));
+
+// Rate limiting returning HTTP 429
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 240,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: (req, res) => {
+    void logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'تجاوز حد الطلبات (429)',
+      details: `تجاوز معدل الطلبات العام على ${req.path}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+    res.status(429).json({ error: 'عدد الطلبات مرتفع جداً. يرجى الانتظار دقيقة ثم المحاولة.' });
+  },
+});
+app.use('/api', apiLimiter);
+
+// Tighter body size limits per route
+app.use('/api/backup/import', express.json({ limit: '10mb' }));
+app.use('/api/upload/logo', express.json({ limit: '4mb' }));
+app.use('/api', express.json({ limit: '2mb' }));
+
+// Health check (exposes no internal DB/env details)
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok' });
+});
+
+// Public validated logo endpoint (outside public/, strict headers)
+app.use('/api/public', publicLogoRouter);
+
+// Authenticated API routes
+app.use('/api', apiRouter);
+
+// Unknown /api route handler (always JSON, no stack trace)
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'المسار المطلوب غير موجود.' });
+});
+
+// Global error handler hiding stack traces & internal details
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+    res.status(413).json({ error: 'حجم البيانات المرسلة أكبر من الحد المسموح به.' });
+    return;
+  }
+  console.error('Unhandled server error:', req.method, req.path, err instanceof Error ? err.message : 'unknown');
+  res.status(500).json({ error: 'حدث خطأ غير متوقع. يرجى المحاولة لاحقاً.' });
+});
+
+async function startServer() {
+  if (isProduction) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir, { dotfiles: 'ignore', index: false }));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Car Service Zone server listening on port ${PORT} (${isProduction ? 'production' : 'development'})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

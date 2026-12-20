@@ -1,13 +1,13 @@
-export type UserRole = 'owner';
+export type UserRole = 'owner' | 'accountant' | 'receptionist' | 'technician';
 
-export type WorkOrderStatus = 
-  | 'pending'         // قيد الانتظار
-  | 'in_progress'     // جاري الصيانة
-  | 'waiting_parts'   // بانتظار قطع الغيار
-  | 'waiting_invoice' // بانتظار الفاتورة
-  | 'ready'           // جاهز للتسليم
-  | 'delivered'       // تم التسليم والفوترة
-  | 'cancelled';      // ملغي
+export type WorkOrderStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'waiting_parts'
+  | 'waiting_invoice'
+  | 'ready'
+  | 'delivered'
+  | 'cancelled';
 
 export type InvoiceStatus = 'unpaid' | 'partial' | 'paid';
 
@@ -16,6 +16,16 @@ export type PaymentMethod = 'cash' | 'card' | 'transfer';
 export type ExpenseCategory = 'إيجار' | 'قطع غيار' | 'رواتب' | 'فواتير خدمات' | 'صيانة دورية' | 'نثريات';
 
 export type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
+
+export interface AuthUserProfile {
+  id: number;
+  uid: string;
+  workspaceId: number;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  isActive: boolean;
+}
 
 export interface User {
   id: string;
@@ -41,11 +51,11 @@ export interface Vehicle {
   id: string;
   customerId: string;
   customerName: string;
-  plateNumber: string; // e.g. "أ ب ج 1234" or "دبي 12345 G"
-  make: string;        // e.g. "تويوتا"
-  model: string;       // e.g. "لاند كروزر"
+  plateNumber: string;
+  make: string;
+  model: string;
   year: number;
-  chassisNumber: string; // VIN
+  chassisNumber: string;
   color: string;
   currentMileage: number;
 }
@@ -71,11 +81,11 @@ export interface WorkOrderPart {
 }
 
 export interface WorkOrder {
-  id: string; // e.g., "JC-2026-089"
+  id: string;
   vehicleId: string;
   customerId: string;
   customerName: string;
-  vehicleName: string; // "تويوتا لاند كروزر 2023"
+  vehicleName: string;
   plateNumber: string;
   chassisNumber: string;
   currentMileage: number;
@@ -99,9 +109,9 @@ export interface WorkOrder {
 
 export interface Part {
   id: string;
-  sku: string;         // e.g. "BRK-1023", "FIL-5501"
-  name: string;        // e.g. "فحامات فرامل أمامية", "فلتر زيت محرك"
-  category: string;    // e.g. "نظام الفرامل", "محرك/فلاتر", "كهربائي"
+  sku: string;
+  name: string;
+  category: string;
   quantityInStock: number;
   reorderLevel: number;
   purchasePrice: number;
@@ -117,7 +127,7 @@ export interface StockMovement {
   partName: string;
   type: 'in' | 'out' | 'adjustment';
   quantity: number;
-  reason: string; // e.g. "صرف لأمر شغل JC-2026-089", "استلام أمر شراء PO-102"
+  reason: string;
   date: string;
   performedBy: string;
 }
@@ -140,7 +150,7 @@ export interface PurchaseOrderItem {
 }
 
 export interface PurchaseOrder {
-  id: string; // e.g., "PO-2026-012"
+  id: string;
   supplierId: string;
   supplierName: string;
   orderDate: string;
@@ -151,7 +161,7 @@ export interface PurchaseOrder {
 }
 
 export interface Invoice {
-  id: string; // e.g. "INV-2026-042"
+  id: string;
   workOrderId: string;
   customerName: string;
   vehicleName: string;
@@ -180,12 +190,12 @@ export interface Payment {
 }
 
 export interface Expense {
-  id: string; // e.g. "EXP-1023"
+  id: string;
   category: ExpenseCategory;
   amount: number;
   expenseDate: string;
   description: string;
-  cashBox: string; // "الخزينة الرئيسية", "خزينة المشتريات"
+  cashBox: string;
   paidBy: string;
 }
 
@@ -203,7 +213,7 @@ export interface WorkshopSettings {
   address: string;
   vatNumber: string;
   vatPercentage: number;
-  currency: string; // "ر.س" | "د.إ" | "ج.م" | "$"
+  currency: string;
   invoicePrefix: string;
   workOrderPrefix: string;
   footerNote: string;
@@ -224,5 +234,7 @@ export interface ActivityLog {
   userName: string;
   action: string;
   details: string;
+  severity?: 'info' | 'warning' | 'critical';
+  ipAddress?: string | null;
   timestamp: string;
 }

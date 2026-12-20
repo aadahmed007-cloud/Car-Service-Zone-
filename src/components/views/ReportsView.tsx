@@ -7,7 +7,7 @@ import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, 
   PieChart as RechartsPie, Pie, Cell, Legend 
 } from 'recharts';
-import * as XLSX from 'xlsx';
+import { buildSafeCsv } from '../../utils/urlSecurity';
 import { useWorkshop } from '../../context/WorkshopContext';
 
 export const ReportsView: React.FC = () => {
@@ -56,7 +56,7 @@ export const ReportsView: React.FC = () => {
       daysMap[day].revenue += inv.paidAmount || 0;
     });
     expenses.forEach(exp => {
-      const day = exp.date ? exp.date.substring(8, 10) : '01';
+      const day = exp.expenseDate ? exp.expenseDate.substring(8, 10) : '01';
       if (!daysMap[day]) daysMap[day] = { revenue: 0, expenses: 0 };
       daysMap[day].expenses += exp.amount || 0;
     });
@@ -107,25 +107,41 @@ export const ReportsView: React.FC = () => {
       }));
   }, [workOrders]);
 
-  // Excel Export Handler using `xlsx`
+  // Safe UTF-8 BOM CSV export (Excel compatible, immune to SheetJS CVEs & formula injection)
   const exportToExcel = () => {
-    const reportSheetData = invoices.map(inv => ({
-      'رقم الفاتورة': inv.id,
-      'تاريخ الإصدار': inv.issueDate,
-      'اسم العميل': inv.customerName,
-      'المركبة واللوحة': inv.vehicleName,
-      'الإجمالي الفرعي': inv.subtotal,
-      'الخصم': inv.discount,
-      'الإجمالي النهائي': inv.totalAmount,
-      'طريقة الدفع': inv.paymentMethod || 'نقدي',
-      'حالة السداد': inv.status === 'paid' ? 'مدفوعة بالكامل' : 'معلقة'
-    }));
+    const headers = [
+      'رقم الفاتورة',
+      'تاريخ الإصدار',
+      'اسم العميل',
+      'المركبة واللوحة',
+      'الإجمالي الفرعي',
+      'الخصم',
+      'الإجمالي النهائي',
+      'طريقة الدفع',
+      'حالة السداد',
+    ];
+    const rows = invoices.map(inv => [
+      inv.id,
+      inv.issueDate,
+      inv.customerName,
+      inv.vehicleName,
+      inv.subtotal,
+      inv.discount,
+      inv.totalAmount,
+      inv.paymentMethod || 'نقدي',
+      inv.status === 'paid' ? 'مدفوعة بالكامل' : (inv.status === 'partial' ? 'مدفوعة جزئياً' : 'معلقة'),
+    ]);
 
-    const worksheet = XLSX.utils.json_to_sheet(reportSheetData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'تقرير_الفواتير_والإيرادات');
-
-    XLSX.writeFile(workbook, `تقرير_ورشة_${new Date().toISOString().substring(0, 10)}.xlsx`);
+    const csv = buildSafeCsv(headers, rows);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `تقرير_ورشة_${new Date().toISOString().substring(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (

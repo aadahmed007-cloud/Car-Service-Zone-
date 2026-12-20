@@ -22,14 +22,13 @@ export const NewWorkOrderModal: React.FC<NewWorkOrderModalProps> = ({ isOpen, on
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomerId || !selectedVehicleId || !reportedIssues) {
-      alert('يرجى اختيار العميل والمركبة وتدوين شكوى العميل');
       return;
     }
 
-    const newWO = addWorkOrder({
+    const newWO = await addWorkOrder({
       customerId: selectedCustomerId,
       vehicleId: selectedVehicleId,
       reportedIssues,
@@ -38,8 +37,10 @@ export const NewWorkOrderModal: React.FC<NewWorkOrderModalProps> = ({ isOpen, on
       currentMileage
     });
 
-    onSuccess(newWO.id);
-    onClose();
+    if (newWO) {
+      onSuccess(newWO.id);
+      onClose();
+    }
   };
 
   const customerVehicles = vehicles.filter(v => v.customerId === selectedCustomerId);

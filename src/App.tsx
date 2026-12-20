@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
+import { Loader2, AlertCircle, X } from 'lucide-react';
 import { WorkshopProvider, useWorkshop } from './context/WorkshopContext';
+import { LoginScreen } from './components/auth/LoginScreen';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { FooterNav } from './components/layout/FooterNav';
@@ -26,7 +28,7 @@ import { NewPOModal } from './components/modals/NewPOModal';
 import { InvoiceModal } from './components/modals/InvoiceModal';
 
 export const AppContent: React.FC = () => {
-  const { themeMode } = useWorkshop();
+  const { authUser, isAuthLoading, authError, currentRole, themeMode, toastError, clearToastError } = useWorkshop();
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [selectedWorkOrderId, setSelectedWorkOrderId] = useState<string | null>(null);
 
@@ -42,6 +44,21 @@ export const AppContent: React.FC = () => {
   // Invoice Modal State
   const [invoiceWorkOrderId, setInvoiceWorkOrderId] = useState<string | null>(null);
 
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen bg-[#020617] text-slate-100 flex items-center justify-center font-cairo" dir="rtl">
+        <div className="flex flex-col items-center gap-3 text-slate-300 text-sm font-bold">
+          <Loader2 className="w-8 h-8 animate-spin text-orange-400" />
+          <span>جاري التحقق من الجلسة وتحميل بيانات الورشة...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <LoginScreen externalError={authError} />;
+  }
+
   const handleOpenWorkOrder = (id: string) => {
     setSelectedWorkOrderId(id);
     setActiveTab('workorders');
@@ -53,7 +70,6 @@ export const AppContent: React.FC = () => {
 
   return (
     <div className={`min-h-screen bg-[#020617] text-slate-100 flex flex-col font-cairo theme-${themeMode}`}>
-      
       {/* Top Navbar */}
       <div>
         <Navbar
@@ -67,8 +83,6 @@ export const AppContent: React.FC = () => {
 
       {/* Main Container */}
       <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 gap-6">
-
-        
         {/* Desktop Sidebar */}
         <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
 
@@ -132,7 +146,7 @@ export const AppContent: React.FC = () => {
             <ReportsView />
           )}
 
-          {activeTab === 'settings' && (
+          {activeTab === 'settings' && currentRole === 'owner' && (
             <SettingsView />
           )}
         </main>
@@ -187,6 +201,20 @@ export const AppContent: React.FC = () => {
         onInvoiceCreated={() => setActiveTab('invoices')}
       />
 
+      {/* Global Server Error Toast */}
+      {toastError && (
+        <div className="fixed bottom-6 left-6 z-[110] max-w-md flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-900 border border-red-500/40 text-red-300 shadow-2xl text-xs font-bold">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <span className="flex-1">{toastError}</span>
+          <button
+            type="button"
+            onClick={clearToastError}
+            className="p-1 text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

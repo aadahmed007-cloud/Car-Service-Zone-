@@ -1,0 +1,10 @@
+{
+  "serverUrl": "https://ais-pre-b2a6z4usfbqjletqja2n3c-596903604722.europe-west2.run.app",
+  "authHosts": [
+    "accounts.google.com",
+    "accounts.youtube.com",
+    "consent.google.com",
+    "myaccount.google.com",
+    "sunny-toolbox-43skh.firebaseapp.com"
+  ]
+}

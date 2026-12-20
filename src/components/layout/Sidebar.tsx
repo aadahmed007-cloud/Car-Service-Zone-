@@ -4,6 +4,7 @@ import {
   Receipt, Wallet, BarChart3, Settings, ShieldAlert, LogOut
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
+import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 interface SidebarProps {
   activeTab: string;
@@ -11,7 +12,8 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
-  const { currentRole, parts, workOrders, invoices, settings } = useWorkshop();
+  const { currentRole, parts, workOrders, invoices, settings, signOutUser, securityAlertCount } = useWorkshop();
+  const safeLogoUrl = sanitizeLogoUrl(settings.logoUrl);
 
   // Badges calculation
   const lowStockCount = parts.filter(p => p.status === 'low_stock' || p.status === 'out_of_stock').length;
@@ -65,15 +67,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       label: 'التقارير والإحصائيات', 
       icon: BarChart3, 
     },
-    { 
-      id: 'settings', 
-      label: 'الإعدادات والصلاحيات', 
-      icon: Settings, 
+    {
+      id: 'settings',
+      label: 'الإعدادات والصلاحيات',
+      icon: Settings,
+      badge: currentRole === 'owner' && securityAlertCount > 0 ? securityAlertCount : undefined,
+      badgeColor: 'bg-red-500',
     },
   ];
 
-  // Filter items visible to the current role
-  const visibleNavItems = navItems;
+  // Filter items visible to the current role (server enforces RBAC on every request)
+  const visibleNavItems = navItems.filter((item) => {
+    if (item.id === 'settings') return currentRole === 'owner';
+    if (item.id === 'expenses' || item.id === 'reports') return currentRole === 'owner' || currentRole === 'accountant';
+    return true;
+  });
 
   return (
     <aside className="w-64 bg-[#0F172A] border-l border-slate-800 flex flex-col shrink-0 no-print hidden md:flex">
@@ -87,10 +95,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
           title="العودة للوحة التحكم الرئيسية"
         >
           <div className="w-10 h-10 rounded-xl bg-slate-950 border border-slate-700/80 overflow-hidden flex items-center justify-center shrink-0 shadow-md group-hover:border-orange-500/50 transition-colors">
-            {settings.logoUrl ? (
-              <img 
-                src={settings.logoUrl} 
-                alt="Car Service Zone" 
+            {safeLogoUrl ? (
+              <img
+                src={safeLogoUrl}
+                alt="Car Service Zone"
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
               />
@@ -139,10 +147,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
         })}
       </nav>
 
-      {/* Bottom Footer Details */}
-      <div className="p-4 border-t border-slate-800 text-[11px] text-slate-500 text-center">
-        <p className="font-semibold text-slate-400">Car Service Zone v1.0</p>
-        <p>نظام صيانة السيارات المحاسبي</p>
+      {/* Bottom Footer Details & Sign Out */}
+      <div className="p-4 border-t border-slate-800 space-y-2.5 text-[11px] text-slate-500 text-center">
+        <button
+          type="button"
+          onClick={() => void signOutUser()}
+          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-slate-900 hover:bg-red-500/15 text-slate-300 hover:text-red-400 border border-slate-800 hover:border-red-500/30 text-xs font-bold transition-all cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>تسجيل الخروج</span>
+        </button>
+        <div>
+          <p className="font-semibold text-slate-400">Car Service Zone v2.0</p>
+          <p>نظام صيانة السيارات المحاسبي</p>
+        </div>
       </div>
 
     </aside>

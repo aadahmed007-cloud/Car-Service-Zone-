@@ -14,6 +14,7 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
   const [selectedPartId, setSelectedPartId] = useState(parts[0]?.id || '');
   const [qty, setQty] = useState(10);
   const [items, setItems] = useState<{ partId: string; partName: string; quantity: number; unitCost: number; totalCost: number }[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -39,9 +40,10 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (items.length === 0 || !supplierId) {
-      alert('يرجى تحديد المورد وإضافة قطعة غيار واحدة على الأقل لأمر الشراء');
+      setFormError('يرجى تحديد المورد وإضافة قطعة غيار واحدة على الأقل لأمر الشراء.');
       return;
     }
+    setFormError(null);
 
     addPurchaseOrder({
       supplierId,
@@ -130,6 +132,12 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
               <div className="pt-2 text-left font-extrabold text-sm text-white border-t border-slate-800">
                 إجمالي أمر الشراء: <span className="text-orange-400">{totalPoAmount} {settings.currency}</span>
               </div>
+            </div>
+          )}
+
+          {formError && (
+            <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-bold">
+              {formError}
             </div>
           )}
 

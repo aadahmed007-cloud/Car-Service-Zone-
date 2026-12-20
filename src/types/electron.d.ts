@@ -22,6 +22,7 @@ declare global {
       isElectron?: boolean;
       printHtml: (payload: PrintHtmlPayload) => Promise<PrintHtmlResult>;
       savePdf: (payload: SavePdfPayload) => Promise<PrintHtmlResult>;
+      retryConnect?: () => Promise<{ ok: boolean }>;
     };
   }
 }
