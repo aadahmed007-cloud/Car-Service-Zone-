@@ -337,3 +337,17 @@ export const uploadedFiles = pgTable('uploaded_files', {
   sizeBytes: integer('size_bytes').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const rateLimits = pgTable('rate_limits', {
+  key: text('key').primaryKey(),
+  hits: integer('hits').notNull().default(0),
+  resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
+});
+
+export const authLockouts = pgTable('auth_lockouts', {
+  ip: text('ip').primaryKey(),
+  failedCount: integer('failed_count').notNull().default(0),
+  firstAttemptAt: timestamp('first_attempt_at', { withTimezone: true }).notNull(),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+});
+

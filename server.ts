@@ -5,7 +5,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { apiRouter, publicLogoRouter } from './src/server/apiRouter.ts';
+import { parseAllowedEmails } from './src/middleware/auth.ts';
 import { buildAllowedOrigins, enforceSameOriginForMutations, getClientIp, logSecurityEvent } from './src/server/security.ts';
+import { PgRateLimitStore } from './src/server/pgRateLimitStore.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
@@ -16,6 +18,10 @@ if (isProduction) {
   const missing = requiredVars.filter((name) => !process.env[name]);
   if (missing.length > 0) {
     console.error('Missing required runtime environment variables:', missing.join(', '));
+    process.exit(1);
+  }
+  if (parseAllowedEmails().size === 0) {
+    console.error('Missing or empty required environment variable: ALLOWED_EMAILS must contain at least one authorized email in production.');
     process.exit(1);
   }
 }
@@ -50,7 +56,9 @@ app.use(
           : ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'https://apis.google.com', 'https://www.gstatic.com'],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-        imgSrc: ["'self'", 'data:', 'blob:', 'https:', 'http:'],
+        imgSrc: isProduction
+          ? ["'self'", 'data:', 'blob:']
+          : ["'self'", 'data:', 'blob:', 'https:', 'http:'],
         connectSrc: [
           "'self'",
           'https://identitytoolkit.googleapis.com',
@@ -67,13 +75,15 @@ app.use(
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
-        frameAncestors: [
-          "'self'",
-          'https://aistudio.google.com',
-          'https://*.google.com',
-          'https://*.googleusercontent.com',
-          'https://*.run.app',
-        ],
+        frameAncestors: isProduction
+          ? ["'self'"]
+          : [
+              "'self'",
+              'https://aistudio.google.com',
+              'https://*.google.com',
+              'https://*.googleusercontent.com',
+              'https://*.run.app',
+            ],
         upgradeInsecureRequests: isProduction ? [] : null,
       },
     },
@@ -82,14 +92,17 @@ app.use(
     hsts: isProduction
       ? { maxAge: 31536000, includeSubDomains: true, preload: false }
       : false,
-    frameguard: false, // Controlled explicitly via CSP frame-ancestors for iframe preview support
+    frameguard: isProduction ? { action: 'deny' } : false,
     noSniff: true,
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   }),
 );
 
-// Block access to exposed sensitive/internal paths before any static handler
-const BLOCKED_PATH_RE = /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db|node_modules)(?:\/|$)|\.(?:sql|bak|log|env)$/i;
+// Block access to exposed sensitive/internal paths before any static handler.
+// Note: /node_modules is blocked in production, while Vite dev mode needs /node_modules/.vite/* to boot the app.
+const BLOCKED_PATH_RE = isProduction
+  ? /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db|node_modules)(?:\/|$)|\.(?:sql|bak|log|env)$/i
+  : /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db)(?:\/|$)|\.(?:sql|bak|log|env)$/i;
 app.use((req, res, next) => {
   if (BLOCKED_PATH_RE.test(req.path)) {
     res.status(404).end();
@@ -120,12 +133,13 @@ app.use(
 // Defense-in-depth Origin/CSRF guard on state-changing API calls
 app.use('/api', enforceSameOriginForMutations(allowedOrigins));
 
-// Rate limiting returning HTTP 429
+// Rate limiting returning HTTP 429 (backed by shared PostgreSQL store)
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 240,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  store: new PgRateLimitStore('api:'),
   handler: (req, res) => {
     void logSecurityEvent({
       userName: 'غير معروف',

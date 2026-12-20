@@ -21,6 +21,59 @@ export function getClientIp(req: Request): string {
   return String(ip).slice(0, 64);
 }
 
+export async function sendSecurityAlert(params: {
+  action: string;
+  count: number;
+  ipAddress: string;
+  workspaceId?: number | null;
+}): Promise<boolean> {
+  const webhookUrl = process.env['SLACK_WEBHOOK_URL']?.trim();
+  if (!webhookUrl) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(webhookUrl);
+  } catch {
+    console.warn('[SECURITY ALERT] Invalid SLACK_WEBHOOK_URL format.');
+    return false;
+  }
+
+  // Restrict strictly to official Slack HTTPS webhook endpoint to prevent SSRF
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'hooks.slack.com') {
+    console.warn('[SECURITY ALERT] SLACK_WEBHOOK_URL must use https://hooks.slack.com/.');
+    return false;
+  }
+
+  const safeAction = redactSensitiveText(params.action).slice(0, 120);
+  const safeIp = redactSensitiveText(params.ipAddress).slice(0, 64);
+  const safeWorkspace = params.workspaceId ? ` (ورشة #${params.workspaceId})` : '';
+  const windowMinutes = Math.round(SUSPICIOUS_WINDOW_MS / 60000);
+  const text = [
+    `🚨 *تنبيه أمني — Car Service Zone*`,
+    `• الحدث: ${safeAction}${safeWorkspace}`,
+    `• التكرار: ${params.count} مرات خلال ${windowMinutes} دقائق`,
+    `• عنوان IP: ${safeIp}`,
+    `• الوقت: ${new Date().toISOString()}`,
+  ].join('\n');
+
+  try {
+    const response = await fetch(parsed.href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      console.warn(`[SECURITY ALERT] Webhook delivery failed with status ${response.status}.`);
+      return false;
+    }
+    return true;
+  } catch {
+    console.warn('[SECURITY ALERT] Failed to deliver Slack security alert.');
+    return false;
+  }
+}
+
 export async function logSecurityEvent(params: {
   workspaceId?: number | null;
   userId?: number | null;
@@ -46,6 +99,12 @@ export async function logSecurityEvent(params: {
           console.warn(
             `[SECURITY ALERT] Repeated suspicious event (${existing.count}x): action=${params.action} ip=${ip}`,
           );
+          void sendSecurityAlert({
+            action: params.action,
+            count: existing.count,
+            ipAddress: ip,
+            workspaceId: params.workspaceId ?? null,
+          });
         }
       }
       // Prevent unbounded memory growth

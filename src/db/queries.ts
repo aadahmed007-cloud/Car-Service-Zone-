@@ -42,9 +42,24 @@ export function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export async function findAuthenticatedUserByUid(uid: string): Promise<AuthenticatedUser | null> {
+  const rows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+  if (rows.length === 0) return null;
+  const row = rows[0];
+  return {
+    id: row.id,
+    uid: row.uid,
+    workspaceId: row.workspaceId,
+    email: row.email,
+    displayName: row.displayName,
+    role: row.role as AppUserRole,
+    isActive: row.isActive,
+  };
+}
+
 /**
  * Atomic upsert syncing Firebase UID to a PostgreSQL user & isolated workspace.
- * First time a Google account signs in, it gets its own private workshop workspace
+ * First time an authorized Google account signs in, it gets its own private workshop workspace
  * with role = 'owner', default settings, and empty cash boxes.
  */
 export async function getOrCreateAuthenticatedUser(

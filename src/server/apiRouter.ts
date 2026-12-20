@@ -59,6 +59,7 @@ import {
   workOrderUpdateSchema,
 } from './validation.ts';
 import { getClientIp, logSecurityEvent, sanitizeHttpError } from './security.ts';
+import { PgRateLimitStore } from './pgRateLimitStore.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'storage', 'uploads');
 
@@ -140,6 +141,7 @@ const sensitiveMutationLimiter = rateLimit({
   max: 25,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  store: new PgRateLimitStore('sensitive:'),
   handler: (req, res) => {
     const authUser = (req as AuthRequest).authUser;
     void logSecurityEvent({
@@ -628,23 +630,30 @@ apiRouter.post('/parts/:id/adjust', requireRole('owner', 'accountant'), async (r
   if (!input) return;
   const user = req.authUser!;
   try {
-    const [existing] = await db
-      .select()
-      .from(parts)
-      .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, id)))
-      .limit(1);
-    if (!existing) {
+    const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(parts)
+        .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, id)))
+        .limit(1)
+        .for('update');
+      if (!existing) {
+        return null;
+      }
+      const [saved] = await tx
+        .update(parts)
+        .set({
+          quantityInStock: input.newQty,
+          status: recalculateStockStatus(input.newQty, existing.reorderLevel),
+        })
+        .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, id)))
+        .returning();
+      return saved;
+    });
+    if (!updated) {
       res.status(404).json({ error: 'الصنف غير موجود.' });
       return;
     }
-    const [updated] = await db
-      .update(parts)
-      .set({
-        quantityInStock: input.newQty,
-        status: recalculateStockStatus(input.newQty, existing.reorderLevel),
-      })
-      .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, id)))
-      .returning();
 
     await logSecurityEvent({
       workspaceId: user.workspaceId,
@@ -804,7 +813,8 @@ apiRouter.post('/purchase-orders/:id/receive', requireRole('owner', 'accountant'
         .select()
         .from(purchaseOrders)
         .where(and(eq(purchaseOrders.workspaceId, user.workspaceId), eq(purchaseOrders.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!po) throw new Error('أمر الشراء غير موجود.');
       if (po.status === 'received') throw new Error('تم استلام أمر الشراء مسبقاً.');
 
@@ -813,7 +823,8 @@ apiRouter.post('/purchase-orders/:id/receive', requireRole('owner', 'accountant'
           .select()
           .from(parts)
           .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, item.partId)))
-          .limit(1);
+          .limit(1)
+          .for('update');
         if (!partRow) continue;
         const newQty = partRow.quantityInStock + item.quantity;
         await tx
@@ -886,7 +897,8 @@ apiRouter.post('/work-orders', requireRole('owner', 'receptionist', 'accountant'
           .select()
           .from(parts)
           .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, reqPart.partId)))
-          .limit(1);
+          .limit(1)
+          .for('update');
         if (!partRow) throw new Error('إحدى قطع الغيار غير موجودة.');
         if (partRow.quantityInStock < reqPart.quantity) {
           throw new Error(`الكمية المتاحة من ${partRow.name} غير كافية.`);
@@ -1183,14 +1195,16 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
         .select()
         .from(workOrders)
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!wo) throw new Error('كارت الصيانة غير موجود.');
 
       const [partRow] = await tx
         .select()
         .from(parts)
         .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, input.partId)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!partRow) throw new Error('قطعة الغيار غير موجودة.');
       if (partRow.quantityInStock < input.quantity) {
         throw new Error(`الكمية المتاحة بالمخزون (${partRow.quantityInStock}) أقل من المطلوب (${input.quantity}).`);
@@ -1270,7 +1284,8 @@ apiRouter.delete('/work-orders/:id/parts/:wopId', requireRole('owner', 'receptio
         .select()
         .from(workOrders)
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!wo) throw new Error('كارت الصيانة غير موجود.');
 
       const targetWop = wo.parts.find((p) => p.id === wopId);
@@ -1280,7 +1295,8 @@ apiRouter.delete('/work-orders/:id/parts/:wopId', requireRole('owner', 'receptio
         .select()
         .from(parts)
         .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, targetWop.partId)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       let updatedPart = null;
       if (partRow) {
         const newQty = partRow.quantityInStock + targetWop.quantity;
@@ -1328,7 +1344,8 @@ apiRouter.delete('/work-orders/:id', requireRole('owner'), async (req: AuthReque
         .select()
         .from(workOrders)
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!wo) throw new Error('كارت الصيانة غير موجود.');
 
       for (const wop of wo.parts) {
@@ -1336,7 +1353,8 @@ apiRouter.delete('/work-orders/:id', requireRole('owner'), async (req: AuthReque
           .select()
           .from(parts)
           .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, wop.partId)))
-          .limit(1);
+          .limit(1)
+          .for('update');
         if (!partRow) continue;
         const newQty = partRow.quantityInStock + wop.quantity;
         await tx
@@ -1516,7 +1534,8 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .select()
         .from(invoices)
         .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!inv) throw new Error('الفاتورة غير موجودة.');
       if (inv.status === 'paid') throw new Error('الفاتورة مسددة بالكامل مسبقاً.');
 
@@ -1557,7 +1576,8 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .select()
         .from(cashBoxes)
         .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.cashBoxName)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (cb) {
         await tx
           .update(cashBoxes)
@@ -1711,6 +1731,15 @@ apiRouter.post('/staff', requireRole('owner'), async (req: AuthRequest, res) => 
       isActive: input.isActive,
     };
     await db.insert(staffMembers).values(newStaff);
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'إضافة موظف',
+      details: `إضافة الموظف ${newStaff.name} (${newStaff.id}) بدور ${newStaff.role}`,
+      severity: 'info',
+      ipAddress: getClientIp(req),
+    });
     const { workspaceId: _w, ...out } = newStaff;
     res.status(201).json({ user: { ...out, avatar: undefined } });
   } catch (err) {
@@ -1745,6 +1774,15 @@ apiRouter.put('/staff/:id', requireRole('owner'), async (req: AuthRequest, res) 
       })
       .where(and(eq(staffMembers.workspaceId, user.workspaceId), eq(staffMembers.id, id)))
       .returning();
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'تعديل بيانات موظف',
+      details: `تعديل بيانات الموظف ${updated.name} (${updated.id}) - الدور: ${updated.role} - الحالة: ${updated.isActive ? 'نشط' : 'موقوف'}`,
+      severity: 'info',
+      ipAddress: getClientIp(req),
+    });
     const { workspaceId: _w, createdAt: _c, ...out } = updated;
     res.json({ user: { ...out, avatar: out.avatar ?? undefined } });
   } catch (err) {
@@ -1765,6 +1803,15 @@ apiRouter.delete('/staff/:id', requireRole('owner'), async (req: AuthRequest, re
       res.status(404).json({ error: 'الموظف غير موجود.' });
       return;
     }
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'حذف موظف',
+      details: `حذف الموظف ${deleted[0].name} (${deleted[0].id}) بدور ${deleted[0].role}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });

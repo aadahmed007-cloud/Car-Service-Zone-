@@ -1,6 +1,13 @@
 import type { Request, Response, NextFunction } from 'express';
+import { eq, sql } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrCreateAuthenticatedUser, type AuthenticatedUser } from '../db/queries.ts';
+import { db } from '../db/index.ts';
+import { authLockouts } from '../db/schema.ts';
+import {
+  findAuthenticatedUserByUid,
+  getOrCreateAuthenticatedUser,
+  type AuthenticatedUser,
+} from '../db/queries.ts';
 import type { AppUserRole } from '../server/validation.ts';
 import { getClientIp, logSecurityEvent } from '../server/security.ts';
 
@@ -8,41 +15,97 @@ export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
 }
 
-// Per-IP temporary lockout after repeated failed auth attempts (returns HTTP 429)
-const failedAuthTracker = new Map<string, { count: number; firstAttempt: number; lockedUntil: number }>();
+export function parseAllowedEmails(raw: string | undefined = process.env['ALLOWED_EMAILS']): Set<string> {
+  const allowed = new Set<string>();
+  if (!raw) return allowed;
+  for (const part of raw.split(',')) {
+    const normalized = part.trim().toLowerCase();
+    if (normalized) {
+      allowed.add(normalized);
+    }
+  }
+  return allowed;
+}
+
+// Per-IP temporary lockout stored in PostgreSQL (shared across restarts & instances, returns HTTP 429)
 const MAX_FAILED_AUTH = 20;
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_LOCK_MS = 15 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
 
-function isAuthLocked(ip: string): boolean {
-  const entry = failedAuthTracker.get(ip);
-  if (!entry) return false;
-  const now = Date.now();
-  if (entry.lockedUntil > now) return true;
-  if (now - entry.firstAttempt > AUTH_WINDOW_MS) {
-    failedAuthTracker.delete(ip);
-    return false;
-  }
-  return false;
+const lockoutCleanupTimer = setInterval(() => {
+  void db
+    .execute(sql`
+      DELETE FROM auth_lockouts
+      WHERE (locked_until IS NULL OR locked_until <= NOW())
+        AND first_attempt_at <= NOW() - (${String(AUTH_WINDOW_MS)}::double precision * INTERVAL '1 millisecond')
+    `)
+    .catch((err) => {
+      console.error('Failed to purge expired auth lockouts:', err instanceof Error ? err.message : 'unknown');
+    });
+}, CLEANUP_INTERVAL_MS);
+if (typeof lockoutCleanupTimer.unref === 'function') {
+  lockoutCleanupTimer.unref();
 }
 
-function recordFailedAuth(ip: string): void {
-  const now = Date.now();
-  const entry = failedAuthTracker.get(ip);
-  if (!entry || now - entry.firstAttempt > AUTH_WINDOW_MS) {
-    failedAuthTracker.set(ip, { count: 1, firstAttempt: now, lockedUntil: 0 });
-  } else {
-    entry.count += 1;
-    if (entry.count >= MAX_FAILED_AUTH) {
-      entry.lockedUntil = now + AUTH_LOCK_MS;
+async function isAuthLocked(ip: string): Promise<boolean> {
+  try {
+    const rows = await db
+      .select({
+        lockedUntil: authLockouts.lockedUntil,
+        firstAttemptAt: authLockouts.firstAttemptAt,
+      })
+      .from(authLockouts)
+      .where(eq(authLockouts.ip, ip))
+      .limit(1);
+    if (rows.length === 0) return false;
+    const now = Date.now();
+    const row = rows[0];
+    if (row.lockedUntil && new Date(row.lockedUntil).getTime() > now) {
+      return true;
     }
+    if (now - new Date(row.firstAttemptAt).getTime() > AUTH_WINDOW_MS) {
+      await db.delete(authLockouts).where(eq(authLockouts.ip, ip));
+    }
+    return false;
+  } catch (err) {
+    console.error('Auth lockout lookup failed:', err instanceof Error ? err.message : 'unknown');
+    return false;
   }
-  if (failedAuthTracker.size > 5000) {
-    for (const [k, v] of failedAuthTracker.entries()) {
-      if (now - v.firstAttempt > AUTH_WINDOW_MS && v.lockedUntil < now) {
-        failedAuthTracker.delete(k);
-      }
-    }
+}
+
+async function recordFailedAuth(ip: string): Promise<void> {
+  try {
+    const windowMsText = String(AUTH_WINDOW_MS);
+    const lockMsText = String(AUTH_LOCK_MS);
+    await db.execute(sql`
+      INSERT INTO auth_lockouts (ip, failed_count, first_attempt_at, locked_until)
+      VALUES (${ip}, 1, NOW(), NULL)
+      ON CONFLICT (ip) DO UPDATE SET
+        failed_count = CASE
+          WHEN auth_lockouts.first_attempt_at <= NOW() - (${windowMsText}::double precision * INTERVAL '1 millisecond') THEN 1
+          ELSE auth_lockouts.failed_count + 1
+        END,
+        first_attempt_at = CASE
+          WHEN auth_lockouts.first_attempt_at <= NOW() - (${windowMsText}::double precision * INTERVAL '1 millisecond') THEN NOW()
+          ELSE auth_lockouts.first_attempt_at
+        END,
+        locked_until = CASE
+          WHEN auth_lockouts.first_attempt_at <= NOW() - (${windowMsText}::double precision * INTERVAL '1 millisecond') THEN NULL
+          WHEN auth_lockouts.failed_count + 1 >= ${MAX_FAILED_AUTH} THEN NOW() + (${lockMsText}::double precision * INTERVAL '1 millisecond')
+          ELSE auth_lockouts.locked_until
+        END
+    `);
+  } catch (err) {
+    console.error('Failed to record auth failure lockout:', err instanceof Error ? err.message : 'unknown');
+  }
+}
+
+async function clearFailedAuth(ip: string): Promise<void> {
+  try {
+    await db.delete(authLockouts).where(eq(authLockouts.ip, ip));
+  } catch (err) {
+    console.error('Failed to clear auth failure lockout:', err instanceof Error ? err.message : 'unknown');
   }
 }
 
@@ -52,7 +115,7 @@ export const requireAuth = async (
   next: NextFunction,
 ): Promise<void> => {
   const ip = getClientIp(req);
-  if (isAuthLocked(ip)) {
+  if (await isAuthLocked(ip)) {
     res.status(429).json({ error: 'تم حظر المحاولات مؤقتاً بسبب تكرار محاولات الدخول غير الصالحة. يرجى الانتظار 15 دقيقة.' });
     return;
   }
@@ -65,16 +128,39 @@ export const requireAuth = async (
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token || token.length > 8192) {
-    recordFailedAuth(ip);
+    await recordFailedAuth(ip);
     res.status(401).json({ error: 'بيانات تسجيل الدخول غير صالحة أو منتهية الصلاحية.' });
     return;
   }
 
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    failedAuthTracker.delete(ip);
-    const email = decoded.email ?? '';
+    const email = (decoded.email ?? '').trim();
+    const normalizedEmail = email.toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'مستخدم');
+
+    const existingUser = await findAuthenticatedUserByUid(decoded.uid);
+    if (!existingUser) {
+      const allowedEmails = parseAllowedEmails();
+      const isAllowed =
+        Boolean(normalizedEmail) &&
+        decoded.email_verified !== false &&
+        allowedEmails.has(normalizedEmail);
+
+      if (!isAllowed) {
+        await logSecurityEvent({
+          userName: 'غير معروف',
+          action: 'رفض تسجيل دخول غير مصرح',
+          details: `تم رفض إنشاء حساب جديد غير مصرح به على المسار ${req.method} ${req.path}`,
+          severity: 'warning',
+          ipAddress: ip,
+        });
+        res.status(403).json({ error: 'غير مصرح لك بالدخول' });
+        return;
+      }
+    }
+
+    await clearFailedAuth(ip);
     const dbUser = await getOrCreateAuthenticatedUser(decoded.uid, email, displayName);
 
     if (!dbUser.isActive) {
@@ -94,7 +180,7 @@ export const requireAuth = async (
     req.authUser = dbUser;
     next();
   } catch (error) {
-    recordFailedAuth(ip);
+    await recordFailedAuth(ip);
     console.error('Auth verification failed:', error instanceof Error ? error.message : 'invalid token');
     await logSecurityEvent({
       userName: 'غير معروف',
