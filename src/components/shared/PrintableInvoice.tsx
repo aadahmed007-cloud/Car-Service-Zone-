@@ -17,12 +17,25 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   onClose,
   onConfirmPrint,
 }) => {
-  const { settings } = useWorkshop();
+  const { settings, workOrders, customers, vehicles } = useWorkshop();
 
-  const htmlDocument = useMemo(
-    () => buildInvoiceDocumentHtml(invoice, settings),
-    [invoice, settings]
-  );
+  const htmlDocument = useMemo(() => {
+    const workOrder = invoice.workOrderId
+      ? workOrders.find((w) => w.id === invoice.workOrderId) || null
+      : null;
+    const customer = workOrder
+      ? customers.find((c) => c.id === workOrder.customerId) || null
+      : customers.find((c) => c.name === invoice.customerName) || null;
+    const vehicle = workOrder
+      ? vehicles.find((v) => v.id === workOrder.vehicleId) || null
+      : vehicles.find((v) => v.plateNumber === invoice.plateNumber) || null;
+
+    return buildInvoiceDocumentHtml(invoice, settings, {
+      workOrder,
+      customer,
+      vehicle,
+    });
+  }, [invoice, settings, workOrders, customers, vehicles]);
 
   return (
     <PrintPreviewModal

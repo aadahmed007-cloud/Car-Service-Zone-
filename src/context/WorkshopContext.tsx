@@ -595,7 +595,47 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const updateCustomer = (id: string, updates: Partial<Customer>) => {
-    setCustomers(prev => prev.map(c => c.id === id ? { ...c, ...updates } : c));
+    const existing = customers.find(c => c.id === id);
+    if (!existing) return;
+
+    const normalizedUpdates: Partial<Customer> = { ...updates };
+    if (typeof updates.name === 'string') normalizedUpdates.name = updates.name.trim();
+    if (typeof updates.phone === 'string') normalizedUpdates.phone = updates.phone.trim();
+    if (typeof updates.email === 'string') normalizedUpdates.email = updates.email.trim();
+    if (typeof updates.address === 'string') normalizedUpdates.address = updates.address.trim();
+    if (typeof updates.notes === 'string') normalizedUpdates.notes = updates.notes.trim();
+
+    const newName = normalizedUpdates.name;
+    const isNameChanged = Boolean(newName && newName !== existing.name);
+
+    setCustomers(prev => prev.map(c => c.id === id ? { ...c, ...normalizedUpdates } : c));
+
+    if (isNameChanged && newName) {
+      const linkedWorkOrderIds = new Set(
+        workOrders.filter(w => w.customerId === id).map(w => w.id)
+      );
+
+      setVehicles(prev =>
+        prev.map(v => v.customerId === id ? { ...v, customerName: newName } : v)
+      );
+      setWorkOrders(prev =>
+        prev.map(w => w.customerId === id ? { ...w, customerName: newName } : w)
+      );
+      // Sync only unpaid/partial invoices; fully paid invoices stay locked for audit integrity
+      setInvoices(prev =>
+        prev.map(inv =>
+          inv.status !== 'paid' && linkedWorkOrderIds.has(inv.workOrderId)
+            ? { ...inv, customerName: newName }
+            : inv
+        )
+      );
+      addLog(
+        'تعديل بيانات عميل',
+        `تم تعديل بيانات العميل من "${existing.name}" إلى "${newName}" ومزامنة السجلات المرتبطة`
+      );
+    } else {
+      addLog('تعديل بيانات عميل', `تم تحديث بيانات العميل "${existing.name}"`);
+    }
   };
 
   const deleteCustomer = (id: string) => {

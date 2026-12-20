@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Users, Car, Search, Plus, Phone, Mail, MapPin, Wrench, ChevronLeft, Calendar, Trash2 } from 'lucide-react';
+import { Users, Car, Search, Plus, Phone, Mail, MapPin, Wrench, Trash2, Pencil, CheckCircle2 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { Customer, Vehicle } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
+import { EditCustomerModal } from '../modals/EditCustomerModal';
 
 interface CustomersVehiclesViewProps {
   onOpenNewCustomer: () => void;
@@ -22,6 +23,13 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'customers' | 'vehicles'>('customers');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
 
   // Confirmation Modal state
   const [confirmConfig, setConfirmConfig] = useState<{
@@ -35,6 +43,11 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
     message: '',
     onConfirm: () => {}
   });
+
+  const handleEditCustomerClick = (e: React.MouseEvent, cust: Customer) => {
+    e.stopPropagation();
+    setEditingCustomer(cust);
+  };
 
   const handleDeleteCustomerClick = (e: React.MouseEvent, cust: Customer) => {
     e.stopPropagation();
@@ -163,14 +176,25 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
                 >
                   <div className="flex items-center justify-between mb-2">
                     <h3 className="font-extrabold text-sm text-white">{cust.name}</h3>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] bg-slate-900 text-orange-400 font-bold px-2.5 py-1 rounded-full border border-slate-800">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] bg-slate-900 text-orange-400 font-bold px-2.5 py-1 rounded-full border border-slate-800 whitespace-nowrap">
                         {countVeh} مركبات
                       </span>
                       <button
+                        type="button"
+                        onClick={(e) => handleEditCustomerClick(e, cust)}
+                        title="تعديل بيانات العميل"
+                        aria-label={`تعديل بيانات ${cust.name}`}
+                        className="p-1.5 text-slate-400 hover:text-orange-400 hover:bg-orange-500/10 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={(e) => handleDeleteCustomerClick(e, cust)}
                         title="حذف العميل"
-                        className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                        aria-label={`حذف ${cust.name}`}
+                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -202,9 +226,43 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
           <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
             {selectedCustomer ? (
               <div className="space-y-4">
-                <div className="border-b border-slate-800 pb-3">
-                  <h3 className="text-base font-extrabold text-white">{selectedCustomer.name}</h3>
-                  <p className="text-xs text-slate-400">{selectedCustomer.phone}</p>
+                <div className="border-b border-slate-800 pb-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-base font-extrabold text-white truncate">{selectedCustomer.name}</h3>
+                      <p className="text-xs text-slate-400 font-mono">{selectedCustomer.phone}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingCustomer(selectedCustomer)}
+                      className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-bold px-3 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-orange-400" />
+                      <span>تعديل البيانات</span>
+                    </button>
+                  </div>
+
+                  {(selectedCustomer.email || selectedCustomer.address || selectedCustomer.notes) && (
+                    <div className="space-y-1 text-[11px] text-slate-300 pt-1">
+                      {selectedCustomer.email && (
+                        <div className="flex items-center gap-1.5">
+                          <Mail className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span className="font-mono truncate">{selectedCustomer.email}</span>
+                        </div>
+                      )}
+                      {selectedCustomer.address && (
+                        <div className="flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span>{selectedCustomer.address}</span>
+                        </div>
+                      )}
+                      {selectedCustomer.notes && (
+                        <p className="text-slate-400 bg-slate-900/60 p-2 rounded-xl border border-slate-800 mt-1">
+                          ملاحظة: {selectedCustomer.notes}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -289,6 +347,20 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
         </div>
       )}
 
+      {/* Edit Customer Modal */}
+      <EditCustomerModal
+        isOpen={Boolean(editingCustomer)}
+        customer={editingCustomer}
+        onClose={() => setEditingCustomer(null)}
+        onSaved={(updatedName, nameChanged) => {
+          showToast(
+            nameChanged
+              ? `تم تحديث بيانات العميل "${updatedName}" ومزامنة السجلات المرتبطة بنجاح.`
+              : `تم تحديث بيانات العميل "${updatedName}" بنجاح.`
+          );
+        }}
+      />
+
       {/* Confirmation Dialog */}
       <ConfirmModal
         isOpen={confirmConfig.isOpen}
@@ -297,6 +369,14 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
         title={confirmConfig.title}
         message={confirmConfig.message}
       />
+
+      {/* Success Toast */}
+      {toastMessage && (
+        <div className="fixed bottom-5 left-5 z-50 bg-slate-900 text-white font-bold text-xs px-4 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 border border-emerald-500/40">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="text-slate-100">{toastMessage}</span>
+        </div>
+      )}
 
       {/* Floating Action Button (Mobile) */}
       <button

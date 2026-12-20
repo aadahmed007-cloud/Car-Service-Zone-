@@ -1,4 +1,4 @@
-import { Invoice, WorkOrder, WorkshopSettings } from '../types';
+import { Customer, Invoice, Vehicle, WorkOrder, WorkshopSettings } from '../types';
 import { PrintHtmlResult } from '../types/electron';
 
 const escapeHtml = (value: unknown): string => {
@@ -34,6 +34,38 @@ const formatAmount = (amount: number): string => {
     minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
   });
+};
+
+const formatInvoiceAmount = (amount: number): string => {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+};
+
+const formatPlainNumber = (value: number): string => {
+  const safe = Number.isFinite(value) ? value : 0;
+  return safe.toLocaleString('en-US');
+};
+
+const formatInvoiceDate = (dateStr: string): string => {
+  if (!dateStr) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  return dateStr;
+};
+
+const getBrandInitials = (name: string): string => {
+  const cleaned = (name || '').trim();
+  if (!cleaned) return 'CS';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
 };
 
 const getInvoiceStatusLabel = (status: Invoice['status']): string => {
@@ -458,143 +490,728 @@ const wrapHtmlDocument = (title: string, bodyContent: string): string => `<!doct
 </body>
 </html>`;
 
+export interface InvoiceDocumentExtras {
+  workOrder?: WorkOrder | null;
+  customer?: Customer | null;
+  vehicle?: Vehicle | null;
+}
+
+const getClassicInvoiceStyles = (): string => `
+  @page {
+    size: A4 portrait;
+    margin: 9mm 9mm 11mm 9mm;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+    color: #0f172a;
+    direction: rtl;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .inv-page {
+    width: 100%;
+    max-width: 210mm;
+    min-height: 277mm;
+    margin: 0 auto;
+    padding: 7mm 8mm 6mm;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  @media print {
+    .inv-page {
+      max-width: none;
+      min-height: 275mm;
+      border: 1px solid #94a3b8;
+      padding: 6mm 7mm 5mm;
+    }
+  }
+
+  .inv-num {
+    font-variant-numeric: tabular-nums;
+    unicode-bidi: isolate;
+    direction: ltr;
+    display: inline-block;
+  }
+
+  .inv-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    unicode-bidi: isolate;
+    direction: ltr;
+    display: inline-block;
+  }
+
+  /* Header matching reference 3-column layout */
+  .inv-header {
+    display: grid;
+    grid-template-columns: 1fr 2fr 1fr;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1.5px solid #94a3b8;
+  }
+
+  .inv-brand-right {
+    text-align: right;
+  }
+
+  .inv-brand-name {
+    margin: 0;
+    font-size: 16pt;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.2;
+  }
+
+  .inv-center-block {
+    text-align: center;
+  }
+
+  .inv-main-title {
+    margin: 0 0 2px;
+    font-size: 15pt;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.3;
+  }
+
+  .inv-subtitle {
+    margin: 0;
+    font-size: 9pt;
+    font-weight: 700;
+    color: #1e293b;
+  }
+
+  .inv-disclaimer {
+    margin: 1px 0 0;
+    font-size: 8pt;
+    color: #334155;
+  }
+
+  .inv-logo-left {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+  }
+
+  .inv-logo-box {
+    width: 112px;
+    height: 66px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 6px;
+    overflow: hidden;
+  }
+
+  .inv-logo-box img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .inv-logo-initials {
+    font-size: 16pt;
+    font-weight: 800;
+    color: #1e3a5f;
+    line-height: 1.1;
+    letter-spacing: 0.04em;
+  }
+
+  .inv-logo-caption {
+    font-size: 6.5pt;
+    font-weight: 700;
+    color: #475569;
+    margin-top: 2px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Tax & Phone horizontal bar */
+  .inv-tax-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 6px 18px;
+    padding: 5px 8px;
+    font-size: 8.2pt;
+    color: #1e293b;
+    border-bottom: 1.5px solid #94a3b8;
+    font-weight: 600;
+  }
+
+  .inv-tax-item strong {
+    color: #0f172a;
+    font-weight: 700;
+  }
+
+  /* Signature soft steel-blue label blocks */
+  .inv-label-chip {
+    display: inline-block;
+    background: #b1d1e5;
+    color: #0f172a;
+    font-weight: 800;
+    font-size: 8.5pt;
+    padding: 2px 10px;
+    white-space: nowrap;
+    line-height: 1.45;
+  }
+
+  .inv-meta-section {
+    padding: 8px 4px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .inv-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .inv-meta-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .inv-meta-val {
+    font-size: 9pt;
+    font-weight: 800;
+    color: #0f172a;
+  }
+
+  .inv-date-center {
+    text-align: center;
+    margin: -2px 0 2px;
+  }
+
+  .inv-date-center .inv-date-title {
+    font-size: 8pt;
+    color: #475569;
+    font-weight: 600;
+  }
+
+  .inv-date-center .inv-date-val {
+    font-size: 9.5pt;
+    font-weight: 800;
+    color: #0f172a;
+  }
+
+  /* Vehicle row mimicking reference layout */
+  .inv-vehicle-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 1.25fr 0.65fr 1.2fr 0.9fr;
+    align-items: start;
+    gap: 8px 12px;
+    padding: 6px 4px 10px;
+    border-bottom: 1.5px solid #cbd5e1;
+  }
+
+  .inv-veh-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .inv-veh-col {
+    text-align: center;
+  }
+
+  .inv-veh-col-label {
+    font-size: 8pt;
+    color: #475569;
+    font-weight: 600;
+    margin-bottom: 3px;
+  }
+
+  .inv-veh-col-val {
+    font-size: 8.8pt;
+    font-weight: 800;
+    color: #0f172a;
+    word-break: break-word;
+  }
+
+  /* Centerpiece Items Table with Steel-Blue Header Bar */
+  .inv-table-wrap {
+    flex: 1 1 auto;
+    margin-top: 8px;
+  }
+
+  table.inv-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8.8pt;
+    table-layout: fixed;
+  }
+
+  table.inv-table thead {
+    display: table-header-group;
+  }
+
+  table.inv-table th {
+    background: #a9cbe0;
+    color: #0f172a;
+    font-weight: 800;
+    font-size: 8.6pt;
+    padding: 6px 8px;
+    border-bottom: 1.5px solid #7ea9c4;
+    border-left: 2px solid #ffffff;
+    vertical-align: middle;
+  }
+
+  table.inv-table th:last-child {
+    border-left: none;
+  }
+
+  table.inv-table th.right,
+  table.inv-table td.right {
+    text-align: right;
+  }
+
+  table.inv-table th.center,
+  table.inv-table td.center {
+    text-align: center;
+  }
+
+  table.inv-table th.left,
+  table.inv-table td.left {
+    text-align: left;
+  }
+
+  table.inv-table tbody tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  table.inv-table td {
+    padding: 6.5px 8px;
+    color: #0f172a;
+    border-bottom: 1px solid #eef2f6;
+    vertical-align: middle;
+    word-wrap: break-word;
+  }
+
+  table.inv-table tbody tr:nth-child(even) td {
+    background: #fafcfe;
+  }
+
+  table.inv-table tbody tr:last-child td {
+    border-bottom: 1.5px solid #cbd5e1;
+  }
+
+  .inv-empty-row {
+    text-align: center;
+    color: #64748b;
+    padding: 22px 8px !important;
+    font-weight: 600;
+  }
+
+  /* Summary & Totals */
+  .inv-summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    margin-top: 14px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .inv-summary-notes {
+    flex: 1;
+    font-size: 8.3pt;
+    color: #334155;
+    line-height: 1.65;
+    padding: 6px 2px 0;
+  }
+
+  .inv-summary-notes div {
+    margin-bottom: 3px;
+  }
+
+  .inv-summary-notes strong {
+    color: #0f172a;
+  }
+
+  table.inv-totals {
+    width: 285px;
+    border-collapse: collapse;
+    font-size: 8.8pt;
+    flex-shrink: 0;
+    border: 1px solid #cbd5e1;
+  }
+
+  table.inv-totals td {
+    padding: 5.5px 10px;
+    border-bottom: 1px solid #e2e8f0;
+  }
+
+  table.inv-totals td.t-label {
+    text-align: right;
+    color: #334155;
+    font-weight: 700;
+    background: #f8fafc;
+    width: 58%;
+  }
+
+  table.inv-totals td.t-val {
+    text-align: left;
+    color: #0f172a;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  table.inv-totals tr.t-grand td {
+    background: #a9cbe0;
+    color: #0f172a;
+    font-size: 9.8pt;
+    font-weight: 800;
+    border-top: 1.5px solid #7ea9c4;
+    border-bottom: 1.5px solid #7ea9c4;
+    padding: 7px 10px;
+  }
+
+  table.inv-totals tr.t-remaining td {
+    border-bottom: none;
+    background: #f8fafc;
+    font-weight: 800;
+  }
+
+  /* Bottom Bar matching reference footer */
+  .inv-footer {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1.5px solid #334155;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    font-size: 8.2pt;
+    color: #1e293b;
+    font-weight: 600;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .inv-footer-address {
+    text-align: right;
+  }
+
+  .inv-footer-ref {
+    text-align: left;
+    color: #475569;
+    white-space: nowrap;
+    font-weight: 700;
+  }
+`;
+
+const wrapClassicInvoiceDocument = (title: string, pageContent: string): string => `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>${getClassicInvoiceStyles()}</style>
+</head>
+<body>
+  <main class="inv-page">${pageContent}</main>
+</body>
+</html>`;
+
 export const buildInvoiceDocumentHtml = (
   invoice: Invoice,
-  settings: WorkshopSettings
+  settings: WorkshopSettings,
+  extras?: InvoiceDocumentExtras
 ): string => {
+  const workOrder = extras?.workOrder ?? null;
+  const customer = extras?.customer ?? null;
+  const vehicle = extras?.vehicle ?? null;
+
   const safeLogoUrl = sanitizeImageUrl(settings.logoUrl);
   const currency = escapeHtml(settings.currency);
   const statusLabel = getInvoiceStatusLabel(invoice.status);
   const paymentMethodLabel = getPaymentMethodLabel(invoice.paymentMethod);
 
-  const itemsRows =
-    invoice.itemsSummary.length > 0
-      ? invoice.itemsSummary
+  const customerPhone = customer?.phone || '';
+  const customerCode = customer?.id || workOrder?.customerId || '-';
+  const rawVehicleName = workOrder?.vehicleName || invoice.vehicleName || '';
+  const plateNumber = workOrder?.plateNumber || invoice.plateNumber || '-';
+  // Strip duplicated trailing plate number if invoice.vehicleName already concatenates " - plate"
+  const cleanVehicleName =
+    plateNumber && plateNumber !== '-' && rawVehicleName.endsWith(` - ${plateNumber}`)
+      ? rawVehicleName.slice(0, -(` - ${plateNumber}`.length))
+      : rawVehicleName;
+
+  const modelYear = vehicle?.year ? String(vehicle.year) : '-';
+  const chassisNumber = workOrder?.chassisNumber || vehicle?.chassisNumber || '-';
+  const mileageValue =
+    typeof workOrder?.currentMileage === 'number' && workOrder.currentMileage > 0
+      ? `${formatPlainNumber(workOrder.currentMileage)} كم`
+      : typeof vehicle?.currentMileage === 'number' && vehicle.currentMileage > 0
+        ? `${formatPlainNumber(vehicle.currentMileage)} كم`
+        : '-';
+
+  // Build itemized rows matching reference columns: PartNo | قطع الغيار | وصف الخدمة | السعر للوحدة | الكمية | القيمة
+  const itemizedRows: Array<{
+    partNo: string;
+    partName: string;
+    serviceDesc: string;
+    unitPrice: number;
+    qty: number;
+    total: number;
+  }> = [];
+
+  if (workOrder && (workOrder.parts.length > 0 || workOrder.services.length > 0)) {
+    workOrder.parts.forEach((p) => {
+      itemizedRows.push({
+        partNo: p.partSku || '-',
+        partName: p.partName,
+        serviceDesc: '',
+        unitPrice: p.unitPrice,
+        qty: p.quantity,
+        total: p.totalPrice,
+      });
+    });
+    workOrder.services.forEach((s) => {
+      itemizedRows.push({
+        partNo: '-',
+        partName: '',
+        serviceDesc: s.serviceName,
+        unitPrice: s.cost,
+        qty: 1,
+        total: s.cost,
+      });
+    });
+  } else {
+    invoice.itemsSummary.forEach((item) => {
+      itemizedRows.push({
+        partNo: '-',
+        partName: '',
+        serviceDesc: item.description,
+        unitPrice: item.amount,
+        qty: 1,
+        total: item.amount,
+      });
+    });
+  }
+
+  const rowsHtml =
+    itemizedRows.length > 0
+      ? itemizedRows
           .map(
-            (item, idx) => `
+            (row) => `
         <tr>
-          <td class="row-index"><span class="num">${idx + 1}</span></td>
-          <td>${escapeHtml(item.description)}</td>
-          <td class="end"><span class="num">${formatAmount(item.amount)}</span> ${currency}</td>
+          <td class="center"><span class="inv-mono">${escapeHtml(row.partNo)}</span></td>
+          <td class="right">${escapeHtml(row.partName)}</td>
+          <td class="right">${escapeHtml(row.serviceDesc)}</td>
+          <td class="left"><span class="inv-num">${formatInvoiceAmount(row.unitPrice)}</span></td>
+          <td class="center"><span class="inv-num">${formatPlainNumber(row.qty)}</span></td>
+          <td class="left"><strong><span class="inv-num">${formatInvoiceAmount(row.total)}</span></strong></td>
         </tr>`
           )
           .join('')
-      : `<tr><td colspan="3" class="empty-row">لا توجد بنود مسجلة في هذه الفاتورة</td></tr>`;
+      : `<tr><td colspan="6" class="inv-empty-row">لا توجد بنود مسجلة في هذه الفاتورة</td></tr>`;
 
-  const contactLines = [
-    settings.address ? `<div><span>العنوان:</span> ${escapeHtml(settings.address)}</div>` : '',
-    settings.phone ? `<div><span>الهاتف:</span> <span class="num">${escapeHtml(settings.phone)}</span></div>` : '',
-    settings.email ? `<div><span>البريد:</span> <span class="mono">${escapeHtml(settings.email)}</span></div>` : '',
-    settings.vatNumber ? `<div><span>الرقم الضريبي:</span> <span class="mono">${escapeHtml(settings.vatNumber)}</span></div>` : '',
+  const taxBarItems = [
+    settings.vatNumber
+      ? `<span class="inv-tax-item"><strong>الرقم الضريبي:</strong> <span class="inv-mono">${escapeHtml(settings.vatNumber)}</span></span>`
+      : '',
+    settings.phone
+      ? `<span class="inv-tax-item"><strong>تليفون:</strong> <span class="inv-num">${escapeHtml(settings.phone)}</span></span>`
+      : '',
+    settings.email
+      ? `<span class="inv-tax-item"><strong>البريد:</strong> <span class="inv-mono">${escapeHtml(settings.email)}</span></span>`
+      : '',
   ]
     .filter(Boolean)
     .join('');
 
-  const body = `
-    <header class="doc-header">
-      <div class="brand-block">
-        ${safeLogoUrl ? `<img class="brand-logo" src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(settings.name)}" />` : ''}
-        <div>
-          <h1 class="brand-name">${escapeHtml(settings.name)}</h1>
-          ${settings.tagline ? `<p class="brand-tagline">${escapeHtml(settings.tagline)}</p>` : ''}
-          <div class="brand-meta">${contactLines}</div>
-        </div>
+  const pageContent = `
+    <header class="inv-header">
+      <div class="inv-brand-right">
+        <h1 class="inv-brand-name">${escapeHtml(settings.name)}</h1>
       </div>
 
-      <div class="doc-title-block">
-        <h2 class="doc-type">فاتورة ضريبية</h2>
-        <table class="doc-meta-table">
-          <tr>
-            <td class="doc-meta-label">رقم الفاتورة</td>
-            <td class="doc-meta-value"><span class="mono">${escapeHtml(invoice.id)}</span></td>
-          </tr>
-          <tr>
-            <td class="doc-meta-label">تاريخ الإصدار</td>
-            <td class="doc-meta-value"><span class="num">${escapeHtml(invoice.issueDate)}</span></td>
-          </tr>
-          <tr>
-            <td class="doc-meta-label">الحالة</td>
-            <td class="doc-meta-value">${escapeHtml(statusLabel)}</td>
-          </tr>
-        </table>
+      <div class="inv-center-block">
+        <h2 class="inv-main-title">${escapeHtml(settings.tagline || 'مركز خدمة وصيانة السيارات')}</h2>
+        <p class="inv-subtitle">فاتورة أعمال صيانة وقطع غيار</p>
+        <p class="inv-disclaimer">تشمل البنود المدرجة أدناه كافة المصنوعيات وقطع الغيار المعتمدة</p>
+      </div>
+
+      <div class="inv-logo-left">
+        <div class="inv-logo-box">
+          ${
+            safeLogoUrl
+              ? `<img src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(settings.name)}" />`
+              : `<span class="inv-logo-initials">${escapeHtml(getBrandInitials(settings.name))}</span><span class="inv-logo-caption">${escapeHtml(settings.name)}</span>`
+          }
+        </div>
       </div>
     </header>
 
-    <section class="info-strip">
-      <div>
-        <h3 class="info-heading">بيانات العميل</h3>
-        <p class="info-primary">${escapeHtml(invoice.customerName)}</p>
+    ${taxBarItems ? `<div class="inv-tax-bar">${taxBarItems}</div>` : ''}
+
+    <section class="inv-meta-section">
+      <div class="inv-date-center">
+        <div class="inv-date-title">تاريخ إصدار الفاتورة</div>
+        <div class="inv-date-val"><span class="inv-num">${escapeHtml(formatInvoiceDate(invoice.issueDate))}</span></div>
       </div>
-      <div>
-        <h3 class="info-heading">بيانات المركبة</h3>
-        <p class="info-primary">${escapeHtml(invoice.vehicleName)}</p>
-        <p class="info-line">رقم اللوحة: <strong class="mono">${escapeHtml(invoice.plateNumber)}</strong></p>
+
+      <div class="inv-meta-row">
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">فاتورة رقم :</span>
+          <span class="inv-meta-val inv-mono">${escapeHtml(invoice.id)}</span>
+        </div>
+
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">الحالة :</span>
+          <span class="inv-meta-val">${escapeHtml(statusLabel)}</span>
+        </div>
       </div>
-      <div>
-        <h3 class="info-heading">مرجع الصيانة</h3>
-        <p class="info-primary"><span class="mono">${escapeHtml(invoice.workOrderId || '-')}</span></p>
-        ${paymentMethodLabel ? `<p class="info-line">طريقة الدفع: <strong>${escapeHtml(paymentMethodLabel)}</strong></p>` : ''}
+
+      <div class="inv-meta-row">
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">المطلوب من السيد :</span>
+          <span class="inv-meta-val">${escapeHtml(invoice.customerName)}</span>
+        </div>
+
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">تليفون :</span>
+          <span class="inv-meta-val inv-num">${escapeHtml(customerPhone || '-')}</span>
+        </div>
+
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">رقم العميل :</span>
+          <span class="inv-meta-val inv-mono">${escapeHtml(customerCode)}</span>
+        </div>
       </div>
     </section>
 
-    <section class="section-block">
-      <h3 class="section-title">تفاصيل الخدمات وقطع الغيار</h3>
-      <table class="data-table">
+    <section class="inv-vehicle-grid">
+      <div class="inv-veh-stack">
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">بيانات السيارة :</span>
+          <span class="inv-meta-val inv-mono">${escapeHtml(plateNumber)}</span>
+        </div>
+        <div class="inv-meta-pair">
+          <span class="inv-label-chip">قراءة العداد :</span>
+          <span class="inv-meta-val">${escapeHtml(mileageValue)}</span>
+        </div>
+      </div>
+
+      <div class="inv-veh-col">
+        <div class="inv-veh-col-label">السيارة</div>
+        <div class="inv-veh-col-val">${escapeHtml(cleanVehicleName || '-')}</div>
+      </div>
+
+      <div class="inv-veh-col">
+        <div class="inv-veh-col-label">موديل</div>
+        <div class="inv-veh-col-val"><span class="inv-num">${escapeHtml(modelYear)}</span></div>
+      </div>
+
+      <div class="inv-veh-col">
+        <div class="inv-veh-col-label">شاسيه</div>
+        <div class="inv-veh-col-val"><span class="inv-mono">${escapeHtml(chassisNumber)}</span></div>
+      </div>
+
+      <div class="inv-veh-col">
+        <div class="inv-veh-col-label">أمر شغل</div>
+        <div class="inv-veh-col-val"><span class="inv-mono">${escapeHtml(invoice.workOrderId || '-')}</span></div>
+      </div>
+    </section>
+
+    <section class="inv-table-wrap">
+      <table class="inv-table">
         <thead>
           <tr>
-            <th class="center" style="width:42px;">م</th>
-            <th>البيان / الوصف</th>
-            <th class="end" style="width:150px;">القيمة (${currency})</th>
+            <th class="center" style="width: 122px;">PartNo</th>
+            <th class="right" style="width: 24%;">قطع الغيار</th>
+            <th class="right">وصف الخدمة</th>
+            <th class="left" style="width: 96px;">السعر للوحدة</th>
+            <th class="center" style="width: 56px;">الكمية</th>
+            <th class="left" style="width: 108px;">القيمة ${currency}</th>
           </tr>
         </thead>
         <tbody>
-          ${itemsRows}
+          ${rowsHtml}
         </tbody>
       </table>
     </section>
 
-    <section class="summary-wrap">
-      <div class="summary-note">
+    <section class="inv-summary">
+      <div class="inv-summary-notes">
+        ${paymentMethodLabel ? `<div><strong>طريقة الدفع:</strong> ${escapeHtml(paymentMethodLabel)}</div>` : ''}
         ${invoice.cashBox ? `<div><strong>الخزينة المستلمة:</strong> ${escapeHtml(invoice.cashBox)}</div>` : ''}
-        <div>تُعد هذه الفاتورة مستنداً مالياً رسمياً صادراً من ${escapeHtml(settings.name)}.</div>
+        ${settings.footerNote ? `<div><strong>ملاحظة:</strong> ${escapeHtml(settings.footerNote)}</div>` : ''}
       </div>
 
-      <table class="totals-table">
+      <table class="inv-totals">
         <tr>
-          <td class="label">المجموع الفرعي</td>
-          <td class="value"><span class="num">${formatAmount(invoice.subtotal)}</span> ${currency}</td>
+          <td class="t-label">المجموع الفرعي</td>
+          <td class="t-val"><span class="inv-num">${formatInvoiceAmount(invoice.subtotal)}</span> ${currency}</td>
         </tr>
-        ${invoice.discount > 0 ? `
+        ${
+          invoice.discount > 0
+            ? `<tr>
+          <td class="t-label">الخصم</td>
+          <td class="t-val"><span class="inv-num">-${formatInvoiceAmount(invoice.discount)}</span> ${currency}</td>
+        </tr>`
+            : ''
+        }
         <tr>
-          <td class="label">الخصم</td>
-          <td class="value"><span class="num">-${formatAmount(invoice.discount)}</span> ${currency}</td>
-        </tr>` : ''}
-        <tr>
-          <td class="label">ضريبة القيمة المضافة (<span class="num">${formatAmount(settings.vatPercentage)}%</span>)</td>
-          <td class="value"><span class="num">${formatAmount(invoice.taxAmount)}</span> ${currency}</td>
+          <td class="t-label">ضريبة القيمة المضافة (<span class="inv-num">${formatPlainNumber(settings.vatPercentage)}%</span>)</td>
+          <td class="t-val"><span class="inv-num">${formatInvoiceAmount(invoice.taxAmount)}</span> ${currency}</td>
         </tr>
-        <tr class="grand-total">
-          <td class="label" style="color:#ffffff;">الإجمالي النهائي</td>
-          <td class="value" style="color:#ffffff;"><span class="num">${formatAmount(invoice.totalAmount)}</span> ${currency}</td>
+        <tr class="t-grand">
+          <td class="t-label" style="background:#a9cbe0; color:#0f172a;">الإجمالي النهائي</td>
+          <td class="t-val"><span class="inv-num">${formatInvoiceAmount(invoice.totalAmount)}</span> ${currency}</td>
         </tr>
         <tr>
-          <td class="label">المبلغ المدفوع</td>
-          <td class="value"><span class="num">${formatAmount(invoice.paidAmount)}</span> ${currency}</td>
+          <td class="t-label">المبلغ المدفوع</td>
+          <td class="t-val"><span class="inv-num">${formatInvoiceAmount(invoice.paidAmount)}</span> ${currency}</td>
         </tr>
-        <tr class="remaining-row">
-          <td class="label">المبلغ المتبقي</td>
-          <td class="value"><span class="num">${formatAmount(invoice.remainingAmount)}</span> ${currency}</td>
+        <tr class="t-remaining">
+          <td class="t-label">المبلغ المتبقي</td>
+          <td class="t-val"><span class="inv-num">${formatInvoiceAmount(invoice.remainingAmount)}</span> ${currency}</td>
         </tr>
       </table>
     </section>
 
-    <footer class="doc-footer">
-      ${settings.footerNote ? `<p><strong>${escapeHtml(settings.footerNote)}</strong></p>` : ''}
-      <p>تم إصدار هذه الفاتورة إلكترونياً عبر نظام إدارة الورشة</p>
+    <footer class="inv-footer">
+      <div class="inv-footer-address">${escapeHtml(settings.address || settings.name)}</div>
+      <div class="inv-footer-ref">فاتورة رقم <span class="inv-mono">${escapeHtml(invoice.id)}</span></div>
     </footer>
   `;
 
-  return wrapHtmlDocument(`فاتورة ${invoice.id} - ${settings.name}`, body);
+  return wrapClassicInvoiceDocument(`فاتورة ${invoice.id} - ${settings.name}`, pageContent);
 };
 
 export const buildWorkOrderDocumentHtml = (
