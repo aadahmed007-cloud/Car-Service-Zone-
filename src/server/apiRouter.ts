@@ -890,9 +890,10 @@ apiRouter.post('/work-orders', requireRole('owner', 'receptionist', 'accountant'
         cost: roundMoney(s.cost),
       }));
 
-      // Resolve parts and deduct stock using SERVER DB salePrice
+      // Resolve parts and deduct stock using SERVER DB salePrice (sorted by partId to prevent deadlocks)
       const woParts = [];
-      for (const reqPart of input.parts) {
+      const sortedParts = [...input.parts].sort((a, b) => a.partId.localeCompare(b.partId));
+      for (const reqPart of sortedParts) {
         const [partRow] = await tx
           .select()
           .from(parts)
@@ -1031,40 +1032,46 @@ apiRouter.patch('/work-orders/:id/status', requireRole('owner', 'receptionist', 
   if (!input) return;
   const user = req.authUser!;
   try {
-    const [existing] = await db
-      .select()
-      .from(workOrders)
-      .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-      .limit(1);
-    if (!existing) {
+    const updated = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(workOrders)
+        .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
+        .limit(1)
+        .for('update');
+      if (!existing) return null;
+
+      const completionDate =
+        input.status === 'ready' || input.status === 'delivered'
+          ? new Date().toISOString().substring(0, 10)
+          : existing.completionDate;
+
+      const [saved] = await tx
+        .update(workOrders)
+        .set({ status: input.status, completionDate })
+        .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
+        .returning();
+
+      if (input.status === 'waiting_invoice' || input.status === 'ready') {
+        await tx.insert(notifications).values({
+          workspaceId: user.workspaceId,
+          id: `not-${crypto.randomUUID().slice(0, 8)}`,
+          title: input.status === 'waiting_invoice' ? 'كارت صيانة بانتظار الفاتورة' : 'كارت صيانة جاهز',
+          message:
+            input.status === 'waiting_invoice'
+              ? `أمر الشغل ${id} (${saved.vehicleName} - ${saved.plateNumber}) بانتظار إصدار الفاتورة.`
+              : `أمر الشغل ${id} (${saved.vehicleName}) جاهز للتسليم للعميل.`,
+          type: input.status === 'waiting_invoice' ? 'invoice' : 'workorder',
+          date: 'الآن',
+          isRead: false,
+        });
+      }
+
+      return saved;
+    });
+    if (!updated) {
       res.status(404).json({ error: 'كارت الصيانة غير موجود.' });
       return;
-    }
-
-    const completionDate =
-      input.status === 'ready' || input.status === 'delivered'
-        ? new Date().toISOString().substring(0, 10)
-        : existing.completionDate;
-
-    const [updated] = await db
-      .update(workOrders)
-      .set({ status: input.status, completionDate })
-      .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-      .returning();
-
-    if (input.status === 'waiting_invoice' || input.status === 'ready') {
-      await db.insert(notifications).values({
-        workspaceId: user.workspaceId,
-        id: `not-${crypto.randomUUID().slice(0, 8)}`,
-        title: input.status === 'waiting_invoice' ? 'كارت صيانة بانتظار الفاتورة' : 'كارت صيانة جاهز',
-        message:
-          input.status === 'waiting_invoice'
-            ? `أمر الشغل ${id} (${updated.vehicleName} - ${updated.plateNumber}) بانتظار إصدار الفاتورة.`
-            : `أمر الشغل ${id} (${updated.vehicleName}) جاهز للتسليم للعميل.`,
-        type: input.status === 'waiting_invoice' ? 'invoice' : 'workorder',
-        date: 'الآن',
-        isRead: false,
-      });
     }
 
     const { workspaceId: _w, createdAt: _c, ...out } = updated;
@@ -1386,7 +1393,8 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
         .select()
         .from(workOrders)
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-        .limit(1);
+        .limit(1)
+        .for('update');
       if (!wo) throw new Error('كارت الصيانة غير موجود.');
 
       // Recalculate subtotal strictly from DB workOrder services & parts
@@ -1484,38 +1492,50 @@ apiRouter.patch('/invoices/:id/discount', requireRole('owner', 'accountant'), as
   if (!input) return;
   const user = req.authUser!;
   try {
-    const [existing] = await db
-      .select()
-      .from(invoices)
-      .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
-      .limit(1);
-    if (!existing) {
+    const outcome = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
+        .limit(1)
+        .for('update');
+      if (!existing) {
+        return { kind: 'not_found' as const };
+      }
+      if (existing.status === 'paid') {
+        return { kind: 'locked' as const };
+      }
+
+      const calc = await computeInvoiceValues(user.workspaceId, existing.subtotal, input.discount);
+      const remainingAmount = roundMoney(Math.max(0, calc.totalAmount - existing.paidAmount));
+      const status =
+        remainingAmount === 0 && existing.paidAmount > 0 ? 'paid' : existing.paidAmount > 0 ? 'partial' : 'unpaid';
+
+      const [updated] = await tx
+        .update(invoices)
+        .set({
+          discount: calc.discount,
+          taxAmount: calc.taxAmount,
+          totalAmount: calc.totalAmount,
+          remainingAmount,
+          status,
+        })
+        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
+        .returning();
+
+      return { kind: 'ok' as const, updated };
+    });
+
+    if (outcome.kind === 'not_found') {
       res.status(404).json({ error: 'الفاتورة غير موجودة.' });
       return;
     }
-    if (existing.status === 'paid') {
+    if (outcome.kind === 'locked') {
       res.status(409).json({ error: 'لا يمكن تعديل خصم فاتورة مسددة بالكامل.' });
       return;
     }
 
-    const calc = await computeInvoiceValues(user.workspaceId, existing.subtotal, input.discount);
-    const remainingAmount = roundMoney(Math.max(0, calc.totalAmount - existing.paidAmount));
-    const status =
-      remainingAmount === 0 && existing.paidAmount > 0 ? 'paid' : existing.paidAmount > 0 ? 'partial' : 'unpaid';
-
-    const [updated] = await db
-      .update(invoices)
-      .set({
-        discount: calc.discount,
-        taxAmount: calc.taxAmount,
-        totalAmount: calc.totalAmount,
-        remainingAmount,
-        status,
-      })
-      .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
-      .returning();
-
-    const { workspaceId: _w, createdAt: _c, ...out } = updated;
+    const { workspaceId: _w, createdAt: _c, ...out } = outcome.updated;
     res.json({ invoice: out });
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });

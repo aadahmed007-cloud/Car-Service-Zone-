@@ -4,6 +4,8 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import cors from 'cors';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
+import { sql } from 'drizzle-orm';
+import { db } from './src/db/index.ts';
 import { apiRouter, publicLogoRouter } from './src/server/apiRouter.ts';
 import { parseAllowedEmails } from './src/middleware/auth.ts';
 import { buildAllowedOrigins, enforceSameOriginForMutations, getClientIp, logSecurityEvent } from './src/server/security.ts';
@@ -184,7 +186,28 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'حدث خطأ غير متوقع. يرجى المحاولة لاحقاً.' });
 });
 
+async function verifyRequiredSecurityTables(): Promise<void> {
+  const requiredTables = ['rate_limits', 'auth_lockouts'];
+  const result = await db.execute(sql`
+    SELECT table_name
+    FROM information_schema.tables
+    WHERE table_schema = 'public'
+      AND table_name IN ('rate_limits', 'auth_lockouts')
+  `);
+  const existing = new Set(
+    (result.rows as Array<{ table_name: string }>).map((row) => row.table_name),
+  );
+  const missing = requiredTables.filter((name) => !existing.has(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required database table(s): ${missing.join(', ')}. Apply the migration in drizzle/ before starting the server (e.g. npx drizzle-kit migrate --config=src/db/drizzle.config.ts or npx drizzle-kit push --config=src/db/drizzle.config.ts).`,
+    );
+  }
+}
+
 async function startServer() {
+  await verifyRequiredSecurityTables();
+
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir, { dotfiles: 'ignore', index: false }));
