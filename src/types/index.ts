@@ -22,9 +22,21 @@ export interface AuthUserProfile {
   uid: string;
   workspaceId: number;
   email: string;
+  username?: string;
   displayName: string;
   role: UserRole;
   isActive: boolean;
+}
+
+export interface AppAccount {
+  id: number;
+  username: string | null;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  isActive: boolean;
+  hasPassword: boolean;
+  lastLoginAt: string | null;
 }
 
 export interface User {

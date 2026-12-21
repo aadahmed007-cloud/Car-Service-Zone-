@@ -19,8 +19,10 @@ import {
   WorkOrderService,
   PaymentMethod,
   AuthUserProfile,
+  AppAccount,
 } from '../types';
 import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
+import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/authSession';
 
 const DEFAULT_SETTINGS: WorkshopSettings = {
   name: 'Car Service Zone',
@@ -42,10 +44,20 @@ interface WorkshopContextType {
   authUser: AuthUserProfile | null;
   isAuthLoading: boolean;
   authError: string | null;
+  needsOwnerSetup: boolean;
+  signInWithUsername: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  setupOwnerAccount: (username: string, password: string, displayName?: string) => Promise<{ ok: boolean; error?: string }>;
   signOutUser: () => Promise<void>;
   toastError: string | null;
   clearToastError: () => void;
   refreshData: () => Promise<void>;
+
+  // Owner Login Accounts
+  appAccounts: AppAccount[];
+  loadAppAccounts: () => Promise<void>;
+  createAppAccount: (data: { username: string; password: string; displayName: string; role: UserRole; isActive: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  updateAppAccount: (id: number, data: { username?: string; displayName?: string; role?: UserRole; isActive?: boolean; newPassword?: string }) => Promise<{ ok: boolean; error?: string }>;
+  deleteAppAccount: (id: number) => Promise<{ ok: boolean; error?: string }>;
 
   // Roles & UI
   currentRole: UserRole;
@@ -170,6 +182,8 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [appAccounts, setAppAccounts] = useState<AppAccount[]>([]);
+  const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
 
   useEffect(() => {
     try {
@@ -233,7 +247,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const refreshData = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!getSessionToken() && !auth.currentUser) return;
     try {
       await loadBootstrap();
     } catch (err) {
@@ -241,8 +255,193 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [loadBootstrap, showError]);
 
+  const checkSetupStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/setup-status');
+      if (!res.ok) return;
+      const body = await res.json();
+      setNeedsOwnerSetup(Boolean(body?.needsSetup));
+    } catch {
+      // Ignore network hiccup during status probe
+    }
+  }, []);
+
+  const signInWithUsername = useCallback(
+    async (username: string, password: string): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msg =
+            (body && typeof body.error === 'string' && body.error) ||
+            'اسم المستخدم أو كلمة المرور غير صحيحة.';
+          return { ok: false, error: msg };
+        }
+        if (!body?.token) {
+          return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
+        }
+        setSessionToken(body.token);
+        await loadBootstrap();
+        return { ok: true };
+      } catch {
+        clearSessionToken();
+        return { ok: false, error: 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
+      }
+    },
+    [loadBootstrap],
+  );
+
+  const setupOwnerAccount = useCallback(
+    async (
+      username: string,
+      password: string,
+      displayName?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            password,
+            ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msg =
+            (body && typeof body.error === 'string' && body.error) ||
+            'تعذّر إعداد حساب المالك.';
+          if (res.status === 403) {
+            setNeedsOwnerSetup(false);
+          }
+          return { ok: false, error: msg };
+        }
+        if (!body?.token) {
+          return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
+        }
+        setNeedsOwnerSetup(false);
+        setSessionToken(body.token);
+        await loadBootstrap();
+        return { ok: true };
+      } catch {
+        clearSessionToken();
+        return { ok: false, error: 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
+      }
+    },
+    [loadBootstrap],
+  );
+
+  const loadAppAccounts = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/admin/users');
+      if (!res.ok) return;
+      const body = await res.json();
+      if (Array.isArray(body?.users)) {
+        setAppAccounts(body.users);
+      }
+    } catch {
+      // ignore if non-owner or offline
+    }
+  }, []);
+
+  const createAppAccount = useCallback(
+    async (data: {
+      username: string;
+      password: string;
+      displayName: string;
+      role: UserRole;
+      isActive: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await authFetch('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: (body && typeof body.error === 'string' && body.error) || 'تعذّر إنشاء الحساب.',
+          };
+        }
+        if (body?.user) {
+          setAppAccounts((prev) => [...prev, body.user]);
+        } else {
+          await loadAppAccounts();
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'تعذّر الاتصال بالخادم.' };
+      }
+    },
+    [loadAppAccounts],
+  );
+
+  const updateAppAccount = useCallback(
+    async (
+      id: number,
+      data: {
+        username?: string;
+        displayName?: string;
+        role?: UserRole;
+        isActive?: boolean;
+        newPassword?: string;
+      },
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await authFetch(`/api/admin/users/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(data),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: (body && typeof body.error === 'string' && body.error) || 'تعذّر تحديث الحساب.',
+          };
+        }
+        if (body?.user) {
+          setAppAccounts((prev) => prev.map((acc) => (acc.id === id ? body.user : acc)));
+        } else {
+          await loadAppAccounts();
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'تعذّر الاتصال بالخادم.' };
+      }
+    },
+    [loadAppAccounts],
+  );
+
+  const deleteAppAccount = useCallback(async (id: number): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await authFetch(`/api/admin/users/${id}`, {
+        method: 'DELETE',
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: (body && typeof body.error === 'string' && body.error) || 'تعذّر حذف الحساب.',
+        };
+      }
+      setAppAccounts((prev) => prev.filter((acc) => acc.id !== id));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'تعذّر الاتصال بالخادم.' };
+    }
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
+    void checkSetupStatus();
 
     void completeGoogleRedirect()
       .then((result) => {
@@ -254,7 +453,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } catch {
           // ignore storage errors
         }
-        if (hadPendingRedirect && !result?.user && !auth.currentUser) {
+        if (hadPendingRedirect && !result?.user && !auth.currentUser && !getSessionToken()) {
           setAuthError('المتصفح الحالي يقيّد إكمال الدخول التلقائي. يرجى الضغط على (⋮) بالأعلى واختيار «فتح في Chrome» ثم المحاولة مجدداً.');
         }
       })
@@ -271,6 +470,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsubscribe = onAuthStateChanged(
       auth,
       async (fbUser) => {
+        if (getSessionToken()) {
+          setIsAuthLoading(false);
+          return;
+        }
         setIsAuthLoading(true);
         setAuthError(null);
         if (!fbUser) {
@@ -288,6 +491,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       },
       () => {
+        if (getSessionToken()) return;
         setAuthError('تعذّر التحقق من حالة تسجيل الدخول. يرجى إعادة تحميل الصفحة.');
         clearWorkspaceState();
         setIsAuthLoading(false);
@@ -297,11 +501,31 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isMounted = false;
       unsubscribe();
     };
-  }, [clearWorkspaceState, loadBootstrap]);
+  }, [checkSetupStatus, clearWorkspaceState, loadBootstrap]);
 
   const signOutUser = async () => {
-    await logOut();
+    const token = getSessionToken();
+    if (token) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Ignore network errors while clearing local session state
+      }
+      clearSessionToken();
+    }
+    if (auth.currentUser) {
+      try {
+        await logOut();
+      } catch {
+        // Ignore firebase logout errors
+      }
+    }
+    setAppAccounts([]);
     clearWorkspaceState();
+    void checkSetupStatus();
   };
 
   const toggleTheme = () => {
@@ -915,10 +1139,18 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         authUser,
         isAuthLoading,
         authError,
+        needsOwnerSetup,
+        signInWithUsername,
+        setupOwnerAccount,
         signOutUser,
         toastError,
         clearToastError,
         refreshData,
+        appAccounts,
+        loadAppAccounts,
+        createAppAccount,
+        updateAppAccount,
+        deleteAppAccount,
         currentRole,
         activeUserName,
         themeMode,

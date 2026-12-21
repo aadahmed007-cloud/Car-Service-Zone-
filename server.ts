@@ -7,6 +7,7 @@ import { rateLimit } from 'express-rate-limit';
 import { sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import { apiRouter, publicLogoRouter } from './src/server/apiRouter.ts';
+import { authRouter } from './src/server/authRouter.ts';
 import { parseAllowedEmails } from './src/middleware/auth.ts';
 import { buildAllowedOrigins, enforceSameOriginForMutations, getClientIp, logSecurityEvent } from './src/server/security.ts';
 import { PgRateLimitStore } from './src/server/pgRateLimitStore.ts';
@@ -168,6 +169,9 @@ app.get('/api/health', (_req, res) => {
 // Public validated logo endpoint (outside public/, strict headers)
 app.use('/api/public', publicLogoRouter);
 
+// Username/password authentication endpoints (public, rate-limited & lockout-protected)
+app.use('/api/auth', authRouter);
+
 // Authenticated API routes
 app.use('/api', apiRouter);
 
@@ -187,12 +191,12 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
 });
 
 async function verifyRequiredSecurityTables(): Promise<void> {
-  const requiredTables = ['rate_limits', 'auth_lockouts'];
+  const requiredTables = ['rate_limits', 'auth_lockouts', 'user_sessions'];
   const result = await db.execute(sql`
     SELECT table_name
     FROM information_schema.tables
     WHERE table_schema = 'public'
-      AND table_name IN ('rate_limits', 'auth_lockouts')
+      AND table_name IN ('rate_limits', 'auth_lockouts', 'user_sessions')
   `);
   const existing = new Set(
     (result.rows as Array<{ table_name: string }>).map((row) => row.table_name),

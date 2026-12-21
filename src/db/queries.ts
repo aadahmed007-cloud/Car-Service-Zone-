@@ -24,6 +24,7 @@ export interface AuthenticatedUser {
   uid: string;
   workspaceId: number;
   email: string;
+  username?: string;
   displayName: string;
   role: AppUserRole;
   isActive: boolean;
@@ -51,6 +52,7 @@ export async function findAuthenticatedUserByUid(uid: string): Promise<Authentic
     uid: row.uid,
     workspaceId: row.workspaceId,
     email: row.email,
+    username: row.username ?? undefined,
     displayName: row.displayName,
     role: row.role as AppUserRole,
     isActive: row.isActive,
@@ -84,6 +86,7 @@ export async function getOrCreateAuthenticatedUser(
         uid: row.uid,
         workspaceId: row.workspaceId,
         email: row.email,
+        username: row.username ?? undefined,
         displayName: row.displayName,
         role: row.role as AppUserRole,
         isActive: row.isActive,
@@ -153,6 +156,7 @@ export async function getOrCreateAuthenticatedUser(
         uid: inserted.uid,
         workspaceId: inserted.workspaceId,
         email: inserted.email,
+        username: inserted.username ?? undefined,
         displayName: inserted.displayName,
         role: inserted.role as AppUserRole,
         isActive: inserted.isActive,

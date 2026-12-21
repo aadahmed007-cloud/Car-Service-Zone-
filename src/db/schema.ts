@@ -23,11 +23,23 @@ export const users = pgTable('users', {
     .references(() => workspaces.id, { onDelete: 'cascade' })
     .notNull(),
   email: text('email').notNull(),
+  username: text('username'),
+  passwordHash: text('password_hash'),
   displayName: text('display_name').notNull(),
   role: text('role').notNull().default('owner'), // owner | accountant | receptionist | technician
   isActive: boolean('is_active').notNull().default(true),
   lastLoginAt: timestamp('last_login_at').defaultNow(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const userSessions = pgTable('user_sessions', {
+  id: serial('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const staffMembers = pgTable(

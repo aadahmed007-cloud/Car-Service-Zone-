@@ -8,6 +8,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getSessionToken } from './authSession';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -36,14 +37,21 @@ export const completeGoogleRedirect = () => getRedirectResult(auth);
 export const logOut = () => signOut(auth);
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('AUTH_REQUIRED');
-  }
-  const token = await user.getIdToken();
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
+  const customToken = getSessionToken();
+
+  if (customToken) {
+    headers.set('Authorization', `Bearer ${customToken}`);
+  } else {
+    await auth.authStateReady();
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('AUTH_REQUIRED');
+    }
+    const token = await user.getIdToken();
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

@@ -272,6 +272,53 @@ export const staffCreateSchema = z
 
 export const staffUpdateSchema = staffCreateSchema.partial();
 
+export const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, 'اسم المستخدم يجب أن يكون 3 أحرف على الأقل')
+  .max(40, 'اسم المستخدم يجب ألا يتجاوز 40 حرفاً')
+  .regex(/^[A-Za-z0-9._-]+$/, 'اسم المستخدم يقبل أحرف إنجليزية وأرقام والنقطة والشرطة فقط');
+
+export const passwordSchema = z
+  .string()
+  .min(8, 'كلمة المرور يجب أن تكون 8 أحرف على الأقل')
+  .max(128, 'كلمة المرور طويلة جداً');
+
+export const authLoginSchema = z
+  .object({
+    username: usernameSchema,
+    password: z.string().min(1, 'يرجى إدخال كلمة المرور').max(128),
+  })
+  .strict();
+
+export const authOwnerSetupSchema = z
+  .object({
+    username: usernameSchema,
+    password: passwordSchema,
+    displayName: nonEmptyText(120).optional(),
+  })
+  .strict();
+
+export const adminUserCreateSchema = z
+  .object({
+    username: usernameSchema,
+    password: passwordSchema,
+    displayName: nonEmptyText(120),
+    role: z.enum(USER_ROLES).default('technician'),
+    isActive: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const adminUserUpdateSchema = z
+  .object({
+    username: usernameSchema.optional(),
+    displayName: nonEmptyText(120).optional(),
+    role: z.enum(USER_ROLES).optional(),
+    isActive: z.boolean().optional(),
+    newPassword: passwordSchema.optional(),
+  })
+  .strict();
+
 export const appUserRoleUpdateSchema = z
   .object({
     role: z.enum(USER_ROLES),

@@ -2,16 +2,17 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Check,
+  Eye,
+  EyeOff,
   Fingerprint,
   Lock,
-  Mail,
   Moon,
   ShieldCheck,
   Sun,
-  X,
+  User as UserIcon,
 } from 'lucide-react';
-import { signInWithGoogle, signInWithGoogleRedirect } from '../../lib/firebase';
 import { useWorkshop } from '../../context/WorkshopContext';
 
 interface LoginScreenProps {
@@ -20,121 +21,133 @@ interface LoginScreenProps {
 
 type AuthTab = 'signin' | 'access';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_RE = /^[A-Za-z0-9._-]{3,40}$/;
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
-  const { themeMode, toggleTheme } = useWorkshop();
+  const {
+    themeMode,
+    toggleTheme,
+    needsOwnerSetup,
+    signInWithUsername,
+    setupOwnerAccount,
+  } = useWorkshop();
   const isDark = themeMode === 'dark';
 
   const [activeTab, setActiveTab] = useState<AuthTab>('signin');
-  const [emailHint, setEmailHint] = useState('');
+  const [step, setStep] = useState<1 | 2>(1);
+
+  // Login state
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // One-time owner setup state
+  const [setupDisplayName, setSetupDisplayName] = useState('');
+  const [setupUsername, setSetupUsername] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifiedPulse, setIsVerifiedPulse] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
-
-  const isElectronEnv =
-    typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
-
-  const trimmedEmail = emailHint.trim();
-  const isEmailValid = trimmedEmail.length === 0 || EMAIL_RE.test(trimmedEmail);
-
-  const triggerRedirectSignIn = async () => {
-    setError(null);
-    if (activeTab === 'signin' && trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
-      setError('يرجى كتابة بريد إلكتروني صحيح أو ترك الحقل فارغاً لاختيار الحساب مباشرة.');
-      return;
-    }
-    setIsLoading(true);
-    try {
-      try {
-        window.sessionStorage.setItem('csz_redirect_pending', '1');
-      } catch {
-        // ignore storage errors
-      }
-      await signInWithGoogleRedirect(trimmedEmail || undefined);
-    } catch {
-      try {
-        window.sessionStorage.removeItem('csz_redirect_pending');
-      } catch {
-        // ignore storage errors
-      }
-      setError('تعذّر بدء تسجيل الدخول. جرّب فتح الرابط في متصفح Chrome مباشرة.');
-      setIsLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError(null);
-    setShowRedirectFallback(false);
-
-    if (activeTab === 'signin' && trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
-      setError('يرجى كتابة بريد إلكتروني صحيح أو ترك الحقل فارغاً لاختيار الحساب مباشرة.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      await signInWithGoogle(trimmedEmail || undefined);
-      setIsVerifiedPulse(true);
-    } catch (err: unknown) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (
-        !isElectronEnv &&
-        (code === 'auth/popup-blocked' ||
-          code === 'auth/operation-not-supported-in-this-environment')
-      ) {
-        await triggerRedirectSignIn();
-        return;
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        if (!isElectronEnv) {
-          setShowRedirectFallback(true);
-          setError(
-            'تم إغلاق نافذة Google قبل إكمال التحقق. إذا كنت تفتح التطبيق من متصفح مدمج على الهاتف، جرّب «الدخول بدون نافذة منبثقة» بالأسفل أو افتح الرابط في Chrome (⋮ ← فتح في Chrome).',
-          );
-        } else {
-          setError('تم إغلاق نافذة تسجيل الدخول قبل إكمال التحقق.');
-        }
-      } else if (code === 'auth/popup-blocked') {
-        setError('تم حظر نافذة Google المنبثقة. يرجى السماح بالنوافذ المنبثقة ثم المحاولة مجدداً.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setError('هذا النطاق غير مضاف في إعدادات المصادقة المسموح بها.');
-      } else {
-        setError('تعذّر إتمام تسجيل الدخول. يرجى المحاولة مرة أخرى.');
-      }
-      setIsVerifiedPulse(false);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    void handleGoogleSignIn();
-  };
 
   const displayError = error || externalError;
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (activeTab === 'access') {
+      setActiveTab('signin');
+      return;
+    }
+
+    const cleanUsername = username.trim();
+    if (step === 1) {
+      if (!USERNAME_RE.test(cleanUsername)) {
+        setError('اكتب اسم مستخدم صحيح (3 أحرف إنجليزية/أرقام على الأقل).');
+        return;
+      }
+      setStep(2);
+      return;
+    }
+
+    if (!USERNAME_RE.test(cleanUsername)) {
+      setStep(1);
+      setError('اسم المستخدم غير صالح.');
+      return;
+    }
+    if (!password) {
+      setError('يرجى إدخال كلمة المرور.');
+      return;
+    }
+
+    setIsLoading(true);
+    const result = await signInWithUsername(cleanUsername, password);
+    setIsLoading(false);
+
+    if (!result.ok) {
+      setIsVerifiedPulse(false);
+      setError(result.error || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+      return;
+    }
+
+    setIsVerifiedPulse(true);
+  };
+
+  const handleSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    const cleanUsername = setupUsername.trim();
+    if (!USERNAME_RE.test(cleanUsername)) {
+      setError('اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً (أحرف إنجليزية وأرقام والنقطة والشرطة فقط).');
+      return;
+    }
+    if (setupPassword.length < 8) {
+      setError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
+    setIsLoading(true);
+    const result = await setupOwnerAccount(cleanUsername, setupPassword, setupDisplayName);
+    setIsLoading(false);
+
+    if (!result.ok) {
+      setError(result.error || 'تعذّر إنشاء حساب المالك.');
+      return;
+    }
+
+    setIsVerifiedPulse(true);
+  };
+
   const ringCircumference = 2 * Math.PI * 52;
   const ringOffset = isVerifiedPulse
     ? 0
     : isLoading
       ? ringCircumference * 0.28
-      : activeTab === 'access'
-        ? ringCircumference * 0.45
-        : trimmedEmail.length > 0 && isEmailValid
-          ? ringCircumference * 0.52
-          : ringCircumference * 0.72;
+      : needsOwnerSetup
+        ? ringCircumference * 0.42
+        : activeTab === 'access'
+          ? ringCircumference * 0.45
+          : step === 2
+            ? ringCircumference * 0.38
+            : USERNAME_RE.test(username.trim())
+              ? ringCircumference * 0.56
+              : ringCircumference * 0.72;
 
   const btnCircumference = 2 * Math.PI * 30;
   const btnOffset = isVerifiedPulse
     ? 0
     : isLoading
       ? btnCircumference * 0.3
-      : btnCircumference * 0.76;
+      : step === 2
+        ? btnCircumference * 0.4
+        : btnCircumference * 0.76;
 
   return (
     <div
@@ -170,47 +183,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
 
         {/* Main Soft Neumorphic Card */}
         <div className="neu-card rounded-[36px] px-7 py-8 sm:px-8 sm:py-9 transition-all duration-300">
-          {/* Segmented Tabs inside Inset Track */}
-          <div
-            className="neu-well-sm rounded-full p-1.5 grid grid-cols-2 gap-1.5 mb-7"
-            role="tablist"
-            aria-label="خيارات الدخول"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'signin'}
-              onClick={() => {
-                setActiveTab('signin');
-                setError(null);
-              }}
-              className={`h-10 rounded-full text-xs font-extrabold whitespace-nowrap transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#eb5e28] ${
-                activeTab === 'signin' ? 'neu-raised-sm' : ''
-              }`}
-              style={{
-                color: activeTab === 'signin' ? 'var(--neu-text)' : 'var(--neu-muted)',
-              }}
+          {!needsOwnerSetup && (
+            <div
+              className="neu-well-sm rounded-full p-1.5 grid grid-cols-2 gap-1.5 mb-7"
+              role="tablist"
+              aria-label="خيارات الدخول"
             >
-              تسجيل الدخول
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'access'}
-              onClick={() => {
-                setActiveTab('access');
-                setError(null);
-              }}
-              className={`h-10 rounded-full text-xs font-extrabold whitespace-nowrap transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#eb5e28] ${
-                activeTab === 'access' ? 'neu-raised-sm' : ''
-              }`}
-              style={{
-                color: activeTab === 'access' ? 'var(--neu-text)' : 'var(--neu-muted)',
-              }}
-            >
-              حماية الورشة
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'signin'}
+                onClick={() => {
+                  setActiveTab('signin');
+                  setError(null);
+                }}
+                className={`h-10 rounded-full text-xs font-extrabold whitespace-nowrap transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#eb5e28] ${
+                  activeTab === 'signin' ? 'neu-raised-sm' : ''
+                }`}
+                style={{
+                  color: activeTab === 'signin' ? 'var(--neu-text)' : 'var(--neu-muted)',
+                }}
+              >
+                تسجيل الدخول
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'access'}
+                onClick={() => {
+                  setActiveTab('access');
+                  setError(null);
+                }}
+                className={`h-10 rounded-full text-xs font-extrabold whitespace-nowrap transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#eb5e28] ${
+                  activeTab === 'access' ? 'neu-raised-sm' : ''
+                }`}
+                style={{
+                  color: activeTab === 'access' ? 'var(--neu-text)' : 'var(--neu-muted)',
+                }}
+              >
+                حماية الورشة
+              </button>
+            </div>
+          )}
 
           {/* Central Neumorphic Circular Ring + Animated Accent Arc */}
           <div className="flex justify-center mb-6">
@@ -250,7 +264,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
                   <Check className="w-8 h-8" style={{ color: 'var(--neu-accent)' }} />
                 ) : displayError ? (
                   <AlertCircle className="w-8 h-8 text-red-500" />
-                ) : activeTab === 'access' ? (
+                ) : needsOwnerSetup || activeTab === 'access' ? (
                   <ShieldCheck className="w-8 h-8" style={{ color: 'var(--neu-text)' }} />
                 ) : (
                   <Fingerprint
@@ -264,190 +278,410 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
             </div>
           </div>
 
-          {/* Title & Subtitle */}
-          <div className="text-center space-y-1.5 mb-6">
-            <h1 className="text-[22px] font-extrabold tracking-tight" style={{ color: 'var(--neu-text)' }}>
-              {isVerifiedPulse
-                ? 'تم التحقق بنجاح'
-                : activeTab === 'access'
-                  ? 'دخول مصرح به فقط'
-                  : 'أهلاً بعودتك'}
-            </h1>
-            <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--neu-muted)' }}>
-              {isVerifiedPulse
-                ? 'جاري تجهيز مساحة عمل الورشة...'
-                : activeTab === 'access'
-                  ? 'البيانات معزولة ومحمية لكل ورشة'
-                  : 'سجّل دخولك لمتابعة إدارة الورشة'}
-            </p>
-          </div>
+          {needsOwnerSetup ? (
+            /* One-time Owner Username Setup */
+            <form onSubmit={handleSetupSubmit} className="space-y-4">
+              <div className="text-center space-y-1.5 mb-4">
+                <h1 className="text-[20px] font-extrabold tracking-tight" style={{ color: 'var(--neu-text)' }}>
+                  إعداد حساب المالك لأول مرة
+                </h1>
+                <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--neu-muted)' }}>
+                  اختر اسم مستخدم وكلمة مرور لحسابك. بعد الحفظ تُغلق هذه الخطوة تلقائياً.
+                </p>
+              </div>
 
-          <form onSubmit={handleSubmit} className="space-y-5">
-            {activeTab === 'signin' ? (
-              <div className="neu-well rounded-[20px] px-4 py-2.5 flex items-center gap-3 min-h-[58px]">
-                <Mail className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <UserIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
                 <div className="flex-1 min-w-0">
-                  <label
-                    htmlFor="login-email-hint"
-                    className="block text-[10px] font-bold mb-0.5"
-                    style={{ color: 'var(--neu-muted)' }}
-                  >
-                    البريد الإلكتروني (اختياري لتسريع اختيار الحساب)
+                  <label htmlFor="setup-display-name" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    الاسم الظاهر (اختياري)
                   </label>
                   <input
-                    id="login-email-hint"
-                    type="email"
+                    id="setup-display-name"
+                    type="text"
+                    value={setupDisplayName}
+                    onChange={(e) => setSetupDisplayName(e.target.value)}
+                    placeholder="مثال: م. أحمد عادل"
+                    className="w-full bg-transparent text-xs font-bold focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <UserIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="setup-username" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    اسم المستخدم *
+                  </label>
+                  <input
+                    id="setup-username"
+                    type="text"
                     dir="ltr"
-                    value={emailHint}
+                    required
+                    autoComplete="username"
+                    value={setupUsername}
                     onChange={(e) => {
-                      setEmailHint(e.target.value);
+                      setSetupUsername(e.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="name@workshop.com"
-                    autoComplete="email"
+                    placeholder="admin"
                     className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
                     style={{ color: 'var(--neu-text)' }}
                   />
                 </div>
-                {emailHint && (
-                  <button
-                    type="button"
-                    onClick={() => setEmailHint('')}
-                    aria-label="مسح البريد"
-                    className="p-1 rounded-full cursor-pointer opacity-70 hover:opacity-100"
-                    style={{ color: 'var(--neu-muted)' }}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
               </div>
-            ) : (
-              <div className="neu-well rounded-[20px] px-4 py-3.5 space-y-1.5 text-xs leading-relaxed">
-                <div className="flex items-center gap-2 font-bold" style={{ color: 'var(--neu-text)' }}>
-                  <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--neu-accent)' }} />
-                  <span>تسجيل الدخول مقصور على الحسابات المعتمدة</span>
-                </div>
-                <p style={{ color: 'var(--neu-muted)' }}>
-                  يتم التحقق من صلاحية الحساب والتوكن على الخادم في كل طلب، ولا يُسمح بإنشاء حسابات جديدة من خارج القائمة المصرح بها.
-                </p>
-              </div>
-            )}
 
-            {/* Inline Error Message */}
-            {displayError && (
-              <div
-                role="alert"
-                className="neu-well-sm rounded-2xl px-3.5 py-2.5 space-y-2 text-xs font-bold text-red-500"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">{displayError}</span>
-                </div>
-                {showRedirectFallback && !isElectronEnv && (
-                  <button
-                    type="button"
-                    onClick={() => void triggerRedirectSignIn()}
-                    disabled={isLoading}
-                    className="neu-raised-sm w-full py-2 px-3 rounded-xl text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
-                    style={{ color: 'var(--neu-accent)' }}
-                  >
-                    الدخول بدون نافذة منبثقة (مناسب للهاتف)
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Step / Status Indicator Bar (matches video pill + dots) */}
-            <div className="flex items-center justify-center gap-2 py-0.5" aria-hidden="true">
-              <span
-                className="h-1.5 rounded-full transition-all duration-300"
-                style={{
-                  width: activeTab === 'signin' ? '20px' : '6px',
-                  backgroundColor:
-                    activeTab === 'signin' ? 'var(--neu-accent)' : 'var(--neu-ring-track)',
-                }}
-              />
-              <span
-                className="h-1.5 rounded-full transition-all duration-300"
-                style={{
-                  width: activeTab === 'access' ? '20px' : '6px',
-                  backgroundColor:
-                    activeTab === 'access' ? 'var(--neu-accent)' : 'var(--neu-ring-track)',
-                }}
-              />
-              <span
-                className="w-1.5 h-1.5 rounded-full transition-all duration-300"
-                style={{
-                  backgroundColor: isLoading ? 'var(--neu-accent)' : 'var(--neu-ring-track)',
-                }}
-              />
-            </div>
-
-            {/* Primary Circular Tactile Action Button + Label */}
-            <div className="flex flex-col items-center gap-3 pt-1">
-              <div className="relative w-[68px] h-[68px] flex items-center justify-center">
-                <svg
-                  className={`absolute inset-0 w-full h-full pointer-events-none ${
-                    isLoading ? 'neu-ring-spin' : ''
-                  }`}
-                  viewBox="0 0 68 68"
-                  style={{ transform: isLoading ? undefined : 'rotate(-90deg)' }}
-                  aria-hidden="true"
-                >
-                  <circle
-                    cx="34"
-                    cy="34"
-                    r="30"
-                    fill="none"
-                    stroke="var(--neu-ring-track)"
-                    strokeWidth="2.5"
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="setup-password" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    كلمة المرور (8 أحرف على الأقل) *
+                  </label>
+                  <input
+                    id="setup-password"
+                    type={showPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    autoComplete="new-password"
+                    value={setupPassword}
+                    onChange={(e) => {
+                      setSetupPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="••••••••"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
                   />
-                  <circle
-                    cx="34"
-                    cy="34"
-                    r="30"
-                    fill="none"
-                    stroke="var(--neu-accent)"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeDasharray={btnCircumference}
-                    strokeDashoffset={btnOffset}
-                    style={{ transition: 'stroke-dashoffset 350ms cubic-bezier(0.16, 1, 0.3, 1)' }}
-                  />
-                </svg>
-
+                </div>
                 <button
-                  type="submit"
-                  disabled={isLoading}
-                  aria-label="تسجيل الدخول باستخدام Google"
-                  className="neu-btn-circle w-14 h-14 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eb5e28]"
-                  style={{ color: 'var(--neu-text)' }}
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  className="p-1 cursor-pointer opacity-75 hover:opacity-100"
+                  style={{ color: 'var(--neu-muted)' }}
                 >
-                  {isVerifiedPulse ? (
-                    <Check className="w-5 h-5" style={{ color: 'var(--neu-accent)' }} />
-                  ) : (
-                    <ArrowLeft className="w-5 h-5" />
-                  )}
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignIn()}
-                disabled={isLoading}
-                className="inline-flex items-center gap-2 text-xs font-extrabold whitespace-nowrap cursor-pointer disabled:opacity-60 hover:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-[#eb5e28] rounded-lg px-2 py-1"
-                style={{ color: 'var(--neu-text)' }}
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-                </svg>
-                <span>{isLoading ? 'جاري التحقق من الحساب...' : 'تسجيل الدخول باستخدام Google'}</span>
-              </button>
-            </div>
-          </form>
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="setup-confirm" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    تأكيد كلمة المرور *
+                  </label>
+                  <input
+                    id="setup-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    autoComplete="new-password"
+                    value={setupConfirmPassword}
+                    onChange={(e) => {
+                      setSetupConfirmPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="••••••••"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+              </div>
+
+              {displayError && (
+                <div
+                  role="alert"
+                  className="neu-well-sm rounded-2xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-bold text-red-500"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{displayError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col items-center gap-2.5 pt-2">
+                <div className="relative w-[68px] h-[68px] flex items-center justify-center">
+                  <svg
+                    className={`absolute inset-0 w-full h-full pointer-events-none ${
+                      isLoading ? 'neu-ring-spin' : ''
+                    }`}
+                    viewBox="0 0 68 68"
+                    style={{ transform: isLoading ? undefined : 'rotate(-90deg)' }}
+                    aria-hidden="true"
+                  >
+                    <circle cx="34" cy="34" r="30" fill="none" stroke="var(--neu-ring-track)" strokeWidth="2.5" />
+                    <circle
+                      cx="34"
+                      cy="34"
+                      r="30"
+                      fill="none"
+                      stroke="var(--neu-accent)"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeDasharray={btnCircumference}
+                      strokeDashoffset={btnOffset}
+                    />
+                  </svg>
+                  <button
+                    type="submit"
+                    disabled={isLoading}
+                    aria-label="حفظ حساب المالك والدخول"
+                    className="neu-btn-circle w-14 h-14 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-65"
+                    style={{ color: 'var(--neu-text)' }}
+                  >
+                    <Check className="w-5 h-5" style={{ color: 'var(--neu-accent)' }} />
+                  </button>
+                </div>
+                <span className="text-xs font-extrabold" style={{ color: 'var(--neu-text)' }}>
+                  {isLoading ? 'جاري إنشاء الحساب...' : 'حفظ والدخول للورشة'}
+                </span>
+              </div>
+            </form>
+          ) : (
+            /* Regular Username + Password 2-Step Neumorphic Login */
+            <>
+              <div className="text-center space-y-1.5 mb-6">
+                <h1 className="text-[22px] font-extrabold tracking-tight" style={{ color: 'var(--neu-text)' }}>
+                  {isVerifiedPulse
+                    ? 'تم الدخول بنجاح'
+                    : activeTab === 'access'
+                      ? 'دخول مصرح به فقط'
+                      : 'أهلاً بعودتك'}
+                </h1>
+                <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--neu-muted)' }}>
+                  {isVerifiedPulse
+                    ? 'جاري تجهيز مساحة عمل الورشة...'
+                    : activeTab === 'access'
+                      ? 'يتم إنشاء الحسابات من داخل إعدادات الورشة'
+                      : step === 1
+                        ? 'أدخل اسم المستخدم للمتابعة'
+                        : `أدخل كلمة المرور لحساب (${username.trim()})`}
+                </p>
+              </div>
+
+              <form onSubmit={handleLoginSubmit} className="space-y-5">
+                {activeTab === 'signin' ? (
+                  step === 1 ? (
+                    <div className="neu-well rounded-[20px] px-4 py-2.5 flex items-center gap-3 min-h-[58px]">
+                      <UserIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                      <div className="flex-1 min-w-0">
+                        <label
+                          htmlFor="login-username"
+                          className="block text-[10px] font-bold mb-0.5"
+                          style={{ color: 'var(--neu-muted)' }}
+                        >
+                          اسم المستخدم
+                        </label>
+                        <input
+                          id="login-username"
+                          type="text"
+                          dir="ltr"
+                          required
+                          autoFocus
+                          autoComplete="username"
+                          value={username}
+                          onChange={(e) => {
+                            setUsername(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="username"
+                          className="w-full bg-transparent text-sm font-bold text-left focus:outline-none placeholder:opacity-50"
+                          style={{ color: 'var(--neu-text)' }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="neu-well rounded-[20px] px-4 py-2.5 flex items-center gap-3 min-h-[58px]">
+                      <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                      <div className="flex-1 min-w-0">
+                        <label
+                          htmlFor="login-password"
+                          className="block text-[10px] font-bold mb-0.5"
+                          style={{ color: 'var(--neu-muted)' }}
+                        >
+                          كلمة المرور
+                        </label>
+                        <input
+                          id="login-password"
+                          type={showPassword ? 'text' : 'password'}
+                          dir="ltr"
+                          required
+                          autoFocus
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="••••••••"
+                          className="w-full bg-transparent text-sm font-bold text-left focus:outline-none placeholder:opacity-50"
+                          style={{ color: 'var(--neu-text)' }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                        className="p-1 cursor-pointer opacity-75 hover:opacity-100"
+                        style={{ color: 'var(--neu-muted)' }}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  <div className="neu-well rounded-[20px] px-4 py-3.5 space-y-1.5 text-xs leading-relaxed">
+                    <div className="flex items-center gap-2 font-bold" style={{ color: 'var(--neu-text)' }}>
+                      <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--neu-accent)' }} />
+                      <span>إدارة أسماء المستخدمين محصورة بالمالك</span>
+                    </div>
+                    <p style={{ color: 'var(--neu-muted)' }}>
+                      لإضافة مستخدم جديد أو إعادة تعيين كلمة المرور، يقوم مالك الورشة بالدخول إلى الإعدادات ← حسابات الدخول.
+                    </p>
+                  </div>
+                )}
+
+                {displayError && (
+                  <div
+                    role="alert"
+                    className="neu-well-sm rounded-2xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-bold text-red-500"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{displayError}</span>
+                  </div>
+                )}
+
+                {/* Interactive Step Indicator Dots (mirrors video pill + dots) */}
+                <div className="flex items-center justify-center gap-2 py-0.5">
+                  <button
+                    type="button"
+                    aria-label="الانتقال إلى اسم المستخدم"
+                    onClick={() => {
+                      setActiveTab('signin');
+                      setStep(1);
+                      setError(null);
+                    }}
+                    className="h-1.5 rounded-full transition-all duration-300 cursor-pointer"
+                    style={{
+                      width: activeTab === 'signin' && step === 1 ? '20px' : '6px',
+                      backgroundColor:
+                        activeTab === 'signin' && step === 1
+                          ? 'var(--neu-accent)'
+                          : 'var(--neu-ring-track)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label="الانتقال إلى كلمة المرور"
+                    onClick={() => {
+                      if (USERNAME_RE.test(username.trim())) {
+                        setActiveTab('signin');
+                        setStep(2);
+                        setError(null);
+                      }
+                    }}
+                    className="h-1.5 rounded-full transition-all duration-300 cursor-pointer"
+                    style={{
+                      width: activeTab === 'signin' && step === 2 ? '20px' : '6px',
+                      backgroundColor:
+                        activeTab === 'signin' && step === 2
+                          ? 'var(--neu-accent)'
+                          : 'var(--neu-ring-track)',
+                    }}
+                  />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full transition-all duration-300"
+                    style={{
+                      backgroundColor:
+                        isVerifiedPulse || isLoading ? 'var(--neu-accent)' : 'var(--neu-ring-track)',
+                    }}
+                  />
+                </div>
+
+                {/* Primary Circular Tactile Action Button */}
+                <div className="flex flex-col items-center gap-3 pt-1">
+                  <div className="flex items-center justify-center gap-4">
+                    {activeTab === 'signin' && step === 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStep(1);
+                          setError(null);
+                        }}
+                        aria-label="رجوع لتعديل اسم المستخدم"
+                        className="neu-raised-sm w-10 h-10 rounded-full flex items-center justify-center cursor-pointer hover:opacity-90"
+                        style={{ color: 'var(--neu-muted)' }}
+                      >
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    <div className="relative w-[68px] h-[68px] flex items-center justify-center">
+                      <svg
+                        className={`absolute inset-0 w-full h-full pointer-events-none ${
+                          isLoading ? 'neu-ring-spin' : ''
+                        }`}
+                        viewBox="0 0 68 68"
+                        style={{ transform: isLoading ? undefined : 'rotate(-90deg)' }}
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="34"
+                          cy="34"
+                          r="30"
+                          fill="none"
+                          stroke="var(--neu-ring-track)"
+                          strokeWidth="2.5"
+                        />
+                        <circle
+                          cx="34"
+                          cy="34"
+                          r="30"
+                          fill="none"
+                          stroke="var(--neu-accent)"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeDasharray={btnCircumference}
+                          strokeDashoffset={btnOffset}
+                          style={{ transition: 'stroke-dashoffset 350ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+                        />
+                      </svg>
+
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        aria-label={
+                          activeTab === 'access'
+                            ? 'العودة لتسجيل الدخول'
+                            : step === 1
+                              ? 'التالي'
+                              : 'دخول'
+                        }
+                        className="neu-btn-circle w-14 h-14 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eb5e28]"
+                        style={{ color: 'var(--neu-text)' }}
+                      >
+                        {isVerifiedPulse ? (
+                          <Check className="w-5 h-5" style={{ color: 'var(--neu-accent)' }} />
+                        ) : (
+                          <ArrowLeft className="w-5 h-5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <span className="text-xs font-extrabold" style={{ color: 'var(--neu-text)' }}>
+                    {isLoading
+                      ? 'جاري التحقق من الحساب...'
+                      : activeTab === 'access'
+                        ? 'العودة لتسجيل الدخول'
+                        : step === 1
+                          ? 'التالي'
+                          : 'تسجيل الدخول'}
+                  </span>
+                </div>
+              </form>
+            </>
+          )}
         </div>
       </div>
     </div>

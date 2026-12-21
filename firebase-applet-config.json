@@ -3,6 +3,7 @@
   "appId": "1:759109830770:web:13fc423d663712611adaeb",
   "apiKey": "AIzaSyDKg2GnSHt-knFudXrDl6NXCrLAbZ0ZGKo",
   "authDomain": "sunny-toolbox-43skh.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-autoflowworkshop-13d247c2-729a-4f28-bc48-16d46f536071",
   "storageBucket": "sunny-toolbox-43skh.firebasestorage.app",
   "messagingSenderId": "759109830770",
   "measurementId": "",

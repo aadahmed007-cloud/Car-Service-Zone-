@@ -2,17 +2,19 @@ import React, { useState, useRef } from 'react';
 import { 
   Settings, Save, RefreshCw, Shield, Building, DollarSign, 
   Database, Download, Upload, FileJson, CheckCircle2, 
-  Users, UserPlus, Trash2, Edit3, Wrench, Eraser, ImagePlus, X, AlertTriangle
+  Users, UserPlus, Trash2, Edit3, Wrench, Eraser, ImagePlus, X, AlertTriangle, KeyRound
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
-import type { UserRole } from '../../types';
+import type { UserRole, AppAccount } from '../../types';
 import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 export const SettingsView: React.FC = () => {
   const {
+    authUser,
     settings, updateSettings, uploadLogo, clearAllDemoData, exportDatabase, importDatabase,
     customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices, expenses,
-    users, addUser, updateUser, deleteUser, activityLogs, securityAlertCount
+    users, addUser, updateUser, deleteUser, activityLogs, securityAlertCount,
+    appAccounts, loadAppAccounts, createAppAccount, updateAppAccount, deleteAppAccount,
   } = useWorkshop();
 
   const [form, setForm] = useState(settings);
@@ -21,6 +23,11 @@ export const SettingsView: React.FC = () => {
   React.useEffect(() => {
     setForm(settings);
   }, [settings]);
+
+  // Load login accounts for owner
+  React.useEffect(() => {
+    void loadAppAccounts();
+  }, [loadAppAccounts]);
 
   const [exportSuccess, setExportSuccess] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
@@ -38,14 +45,40 @@ export const SettingsView: React.FC = () => {
   const [editingTechId, setEditingTechId] = useState<string | null>(null);
   const [showTechForm, setShowTechForm] = useState(false);
 
+  // Login accounts (username/password) management state
+  const [showAccountForm, setShowAccountForm] = useState(false);
+  const [editingAccountId, setEditingAccountId] = useState<number | null>(null);
+  const [accountSaving, setAccountSaving] = useState(false);
+  const [accountForm, setAccountForm] = useState<{
+    displayName: string;
+    username: string;
+    password: string;
+    role: UserRole;
+    isActive: boolean;
+  }>({
+    displayName: '',
+    username: '',
+    password: '',
+    role: 'receptionist',
+    isActive: true,
+  });
+
+  const ROLE_LABELS: Record<UserRole, string> = {
+    owner: 'مالك / مدير الورشة',
+    accountant: 'محاسب',
+    receptionist: 'موظف استقبال',
+    technician: 'فني',
+  };
+
   // Custom confirmation modal & toast
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
     title: string;
     description: string;
-    actionType: 'clear_all' | 'restore_backup' | 'delete_user' | null;
+    actionType: 'clear_all' | 'restore_backup' | 'delete_user' | 'delete_account' | null;
     pendingData?: unknown;
     targetId?: string;
+    targetAccountId?: number;
   }>({
     isOpen: false,
     title: '',
@@ -83,8 +116,94 @@ export const SettingsView: React.FC = () => {
     } else if (confirmModal.actionType === 'delete_user' && confirmModal.targetId) {
       deleteUser(confirmModal.targetId);
       showToast('تم حذف الفني بنجاح.', 'success');
+    } else if (confirmModal.actionType === 'delete_account' && confirmModal.targetAccountId) {
+      const res = await deleteAppAccount(confirmModal.targetAccountId);
+      if (res.ok) {
+        showToast('تم حذف حساب الدخول بنجاح.', 'success');
+      } else {
+        showToast(res.error || 'تعذّر حذف حساب الدخول.', 'error');
+      }
     }
     setConfirmModal({ isOpen: false, title: '', description: '', actionType: null });
+  };
+
+  const resetAccountForm = () => {
+    setEditingAccountId(null);
+    setAccountForm({
+      displayName: '',
+      username: '',
+      password: '',
+      role: 'receptionist',
+      isActive: true,
+    });
+    setShowAccountForm(false);
+  };
+
+  const handleEditAccount = (acc: AppAccount) => {
+    setEditingAccountId(acc.id);
+    setAccountForm({
+      displayName: acc.displayName,
+      username: acc.username || '',
+      password: '',
+      role: acc.role,
+      isActive: acc.isActive,
+    });
+    setShowAccountForm(true);
+  };
+
+  const handleAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUsername = accountForm.username.trim();
+    if (!accountForm.displayName.trim() || !cleanUsername) {
+      showToast('يرجى إدخال الاسم الكامل واسم المستخدم.', 'error');
+      return;
+    }
+    if (!/^[A-Za-z0-9._-]{3,40}$/.test(cleanUsername)) {
+      showToast('اسم المستخدم يجب أن يكون 3-40 حرفاً إنجليزياً/أرقاماً فقط.', 'error');
+      return;
+    }
+    if (!editingAccountId && accountForm.password.length < 8) {
+      showToast('كلمة المرور يجب أن تكون 8 أحرف على الأقل.', 'error');
+      return;
+    }
+    if (editingAccountId && accountForm.password && accountForm.password.length < 8) {
+      showToast('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.', 'error');
+      return;
+    }
+
+    setAccountSaving(true);
+    if (editingAccountId) {
+      const res = await updateAppAccount(editingAccountId, {
+        displayName: accountForm.displayName.trim(),
+        username: cleanUsername,
+        role: accountForm.role,
+        isActive: accountForm.isActive,
+        ...(accountForm.password ? { newPassword: accountForm.password } : {}),
+      });
+      setAccountSaving(false);
+      if (res.ok) {
+        showToast(accountForm.password ? 'تم تحديث الحساب وتغيير كلمة المرور بنجاح.' : 'تم تحديث بيانات الحساب بنجاح.', 'success');
+        resetAccountForm();
+      } else {
+        showToast(res.error || 'تعذّر تحديث الحساب.', 'error');
+      }
+      return;
+    }
+
+    const res = await createAppAccount({
+      displayName: accountForm.displayName.trim(),
+      username: cleanUsername,
+      password: accountForm.password,
+      role: accountForm.role,
+      isActive: accountForm.isActive,
+    });
+    setAccountSaving(false);
+    if (res.ok) {
+      showToast('تم إنشاء حساب الدخول باسم المستخدم بنجاح!', 'success');
+      resetAccountForm();
+    } else {
+      showToast(res.error || 'تعذّر إنشاء الحساب.', 'error');
+    }
   };
 
   const ALLOWED_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -367,6 +486,222 @@ export const SettingsView: React.FC = () => {
               className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono"
             />
           </div>
+        </div>
+      </div>
+
+      {/* Login Accounts Management (Username & Password) */}
+      <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-orange-400" /> أداة إدارة حسابات الدخول (اسم المستخدم)
+            </h3>
+            <p className="text-xs text-slate-400 mt-1">
+              أنشئ حسابات دخول بأسماء مستخدمين وكلمات مرور، وحدد صلاحية كل مستخدم أو أوقف حسابه أو غيّر كلمة مروره.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (showAccountForm && !editingAccountId) {
+                resetAccountForm();
+              } else {
+                setEditingAccountId(null);
+                setAccountForm({
+                  displayName: '',
+                  username: '',
+                  password: '',
+                  role: 'receptionist',
+                  isActive: true,
+                });
+                setShowAccountForm(true);
+              }
+            }}
+            className="flex items-center justify-center gap-1.5 bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs px-4 py-2.5 rounded-2xl cursor-pointer transition-all shadow-lg shadow-orange-500/15"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{showAccountForm && !editingAccountId ? 'إغلاق النموذج' : 'إنشاء اسم مستخدم جديد'}</span>
+          </button>
+        </div>
+
+        {showAccountForm && (
+          <form
+            onSubmit={(e) => void handleAccountSubmit(e)}
+            className="bg-slate-900/50 border border-slate-800 p-4 rounded-2xl space-y-4 text-xs"
+          >
+            <h4 className="font-bold text-white flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-orange-400" />
+              {editingAccountId ? 'تعديل حساب الدخول / إعادة تعيين كلمة المرور' : 'إنشاء حساب دخول جديد'}
+            </h4>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">الاسم الكامل *</label>
+                <input
+                  type="text"
+                  required
+                  value={accountForm.displayName}
+                  onChange={(e) => setAccountForm({ ...accountForm, displayName: e.target.value })}
+                  placeholder="مثال: أحمد علي"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">اسم المستخدم *</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  required
+                  value={accountForm.username}
+                  onChange={(e) => setAccountForm({ ...accountForm, username: e.target.value })}
+                  placeholder="ahmed_01"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono text-left"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">
+                  {editingAccountId ? 'كلمة مرور جديدة (اختياري)' : 'كلمة المرور (8 أحرف+) *'}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required={!editingAccountId}
+                  value={accountForm.password}
+                  onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono text-left"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">الصلاحية</label>
+                <select
+                  value={accountForm.role}
+                  onChange={(e) => setAccountForm({ ...accountForm, role: e.target.value as UserRole })}
+                  disabled={editingAccountId === authUser?.id}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold disabled:opacity-60"
+                >
+                  <option value="owner">مالك / مدير الورشة</option>
+                  <option value="accountant">محاسب</option>
+                  <option value="receptionist">موظف استقبال</option>
+                  <option value="technician">فني</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">الحالة</label>
+                <select
+                  value={accountForm.isActive ? 'true' : 'false'}
+                  onChange={(e) => setAccountForm({ ...accountForm, isActive: e.target.value === 'true' })}
+                  disabled={editingAccountId === authUser?.id}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold disabled:opacity-60"
+                >
+                  <option value="true">مفعّل</option>
+                  <option value="false">موقوف</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={resetAccountForm}
+                className="px-4 py-2 rounded-xl text-slate-400 hover:text-white cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={accountSaving}
+                className="bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-bold px-5 py-2 rounded-xl cursor-pointer"
+              >
+                {accountSaving ? 'جاري الحفظ...' : editingAccountId ? 'حفظ التعديلات' : 'إنشاء الحساب'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-right text-xs">
+            <thead>
+              <tr className="text-slate-400 border-b border-slate-800 bg-slate-900/60">
+                <th className="py-2.5 px-3">الاسم</th>
+                <th className="py-2.5 px-3">اسم المستخدم</th>
+                <th className="py-2.5 px-3">الصلاحية</th>
+                <th className="py-2.5 px-3 text-center">كلمة المرور</th>
+                <th className="py-2.5 px-3 text-center">الحالة</th>
+                <th className="py-2.5 px-3 text-center">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 text-slate-300">
+              {appAccounts.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
+                    لا توجد حسابات دخول مسجلة بعد.
+                  </td>
+                </tr>
+              ) : (
+                appAccounts.map((acc) => (
+                  <tr key={acc.id} className="hover:bg-slate-900/30 transition-colors">
+                    <td className="py-3 px-3 font-bold text-white">
+                      {acc.displayName}
+                      {acc.id === authUser?.id && (
+                        <span className="mr-2 text-[10px] text-orange-400 font-bold">(أنت)</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 font-mono text-slate-300" dir="ltr">
+                      {acc.username ? `@${acc.username}` : 'غير محدد'}
+                    </td>
+                    <td className="py-3 px-3 text-slate-300">{ROLE_LABELS[acc.role] || acc.role}</td>
+                    <td className="py-3 px-3 text-center">
+                      <span className={acc.hasPassword ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                        {acc.hasPassword ? 'مضبوطة' : 'تحتاج تعيين'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      <span className={acc.isActive ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                        {acc.isActive ? 'مفعّل' : 'موقوف'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleEditAccount(acc)}
+                          className="p-1.5 bg-slate-800 hover:bg-slate-700 text-blue-400 rounded-lg cursor-pointer"
+                          title="تعديل أو تغيير كلمة المرور"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        {acc.id !== authUser?.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmModal({
+                                isOpen: true,
+                                title: 'حذف حساب الدخول',
+                                description: `هل أنت متأكد من حذف حساب "${acc.username || acc.displayName}"؟ لن يتمكن من تسجيل الدخول بعد الحذف.`,
+                                actionType: 'delete_account',
+                                targetAccountId: acc.id,
+                              });
+                            }}
+                            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-red-400 rounded-lg cursor-pointer"
+                            title="حذف الحساب"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

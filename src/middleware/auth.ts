@@ -10,6 +10,10 @@ import {
 } from '../db/queries.ts';
 import type { AppUserRole } from '../server/validation.ts';
 import { getClientIp, logSecurityEvent } from '../server/security.ts';
+import {
+  findAuthenticatedUserBySessionToken,
+  SESSION_TOKEN_PREFIX,
+} from '../server/passwordAuth.ts';
 
 export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
@@ -48,7 +52,7 @@ if (typeof lockoutCleanupTimer.unref === 'function') {
   lockoutCleanupTimer.unref();
 }
 
-async function isAuthLocked(ip: string): Promise<boolean> {
+export async function isAuthLocked(ip: string): Promise<boolean> {
   try {
     const rows = await db
       .select({
@@ -74,7 +78,7 @@ async function isAuthLocked(ip: string): Promise<boolean> {
   }
 }
 
-async function recordFailedAuth(ip: string): Promise<void> {
+export async function recordFailedAuth(ip: string): Promise<void> {
   try {
     const windowMsText = String(AUTH_WINDOW_MS);
     const lockMsText = String(AUTH_LOCK_MS);
@@ -101,7 +105,7 @@ async function recordFailedAuth(ip: string): Promise<void> {
   }
 }
 
-async function clearFailedAuth(ip: string): Promise<void> {
+export async function clearFailedAuth(ip: string): Promise<void> {
   try {
     await db.delete(authLockouts).where(eq(authLockouts.ip, ip));
   } catch (err) {
@@ -131,6 +135,44 @@ export const requireAuth = async (
     await recordFailedAuth(ip);
     res.status(401).json({ error: 'بيانات تسجيل الدخول غير صالحة أو منتهية الصلاحية.' });
     return;
+  }
+
+  if (token.startsWith(SESSION_TOKEN_PREFIX)) {
+    try {
+      const sessionUser = await findAuthenticatedUserBySessionToken(token);
+      if (!sessionUser) {
+        await recordFailedAuth(ip);
+        await logSecurityEvent({
+          userName: 'غير معروف',
+          action: 'فشل التحقق من الجلسة',
+          details: `جلسة غير صالحة أو منتهية على المسار ${req.method} ${req.path}`,
+          severity: 'warning',
+          ipAddress: ip,
+        });
+        res.status(401).json({ error: 'انتهت جلسة الدخول. يرجى تسجيل الدخول مجدداً.' });
+        return;
+      }
+      if (!sessionUser.isActive) {
+        await logSecurityEvent({
+          workspaceId: sessionUser.workspaceId,
+          userId: sessionUser.id,
+          userName: sessionUser.displayName,
+          action: 'رفض حساب موقوف',
+          details: 'محاولة وصول من حساب غير نشط',
+          severity: 'warning',
+          ipAddress: ip,
+        });
+        res.status(403).json({ error: 'هذا الحساب موقوف حالياً. تواصل مع مالك الورشة.' });
+        return;
+      }
+      req.authUser = sessionUser;
+      next();
+      return;
+    } catch (err) {
+      console.error('Session verification failed:', err instanceof Error ? err.message : 'unknown');
+      res.status(500).json({ error: 'تعذّر التحقق من الجلسة حالياً.' });
+      return;
+    }
   }
 
   try {
