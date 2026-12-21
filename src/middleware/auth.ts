@@ -144,7 +144,7 @@ export const requireAuth = async (
       const allowedEmails = parseAllowedEmails();
       const isAllowed =
         Boolean(normalizedEmail) &&
-        decoded.email_verified !== false &&
+        decoded.email_verified === true &&
         allowedEmails.has(normalizedEmail);
 
       if (!isAllowed) {
