@@ -134,7 +134,7 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true); // Check revocation / disabled-user state on every authenticated API request.
     const email = (decoded.email ?? '').trim();
     const normalizedEmail = email.toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'مستخدم');
