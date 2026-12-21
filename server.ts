@@ -153,6 +153,26 @@ const apiLimiter = rateLimit({
     res.status(429).json({ error: 'عدد الطلبات مرتفع جداً. يرجى الانتظار دقيقة ثم المحاولة.' });
   },
 });
+const mutationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method),
+  store: new PgRateLimitStore('mutation:'),
+  handler: (req, res) => {
+    void logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'تجاوز حد طلبات التعديل (429)',
+      details: `تجاوز حد طلبات التعديل على ${req.method} ${req.path}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+    res.status(429).json({ error: 'تم تجاوز الحد المسموح به من عمليات التعديل. يرجى الانتظار دقيقة ثم المحاولة.' });
+  },
+});
+
+app.use('/api', mutationLimiter);
 app.use('/api', apiLimiter);
 
 // Tighter body size limits per route
