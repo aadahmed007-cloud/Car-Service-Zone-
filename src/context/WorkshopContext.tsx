@@ -11,8 +11,11 @@ import {
   Supplier,
   PurchaseOrder,
   Invoice,
+  Payment,
   Expense,
   CashBox,
+  CashBoxTransfer,
+  ShiftClosure,
   WorkshopSettings,
   NotificationItem,
   ActivityLog,
@@ -80,8 +83,11 @@ interface WorkshopContextType {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   invoices: Invoice[];
+  payments: Payment[];
   expenses: Expense[];
   cashBoxes: CashBox[];
+  cashBoxTransfers: CashBoxTransfer[];
+  shiftClosures: ShiftClosure[];
   notifications: NotificationItem[];
   activityLogs: ActivityLog[];
   securityAlertCount: number;
@@ -98,10 +104,10 @@ interface WorkshopContextType {
   deleteWorkOrder: (id: string) => void;
 
   // Customer & Vehicle Actions
-  addCustomer: (cust: Omit<Customer, 'id' | 'createdAt'>) => void;
+  addCustomer: (cust: Omit<Customer, 'id' | 'createdAt'>) => Promise<Customer | null>;
   updateCustomer: (id: string, updates: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
-  addVehicle: (veh: Omit<Vehicle, 'id'>) => void;
+  addVehicle: (veh: Omit<Vehicle, 'id'>) => Promise<Vehicle | null>;
   updateVehicle: (id: string, updates: Partial<Vehicle>) => void;
   deleteVehicle: (id: string) => void;
 
@@ -119,12 +125,25 @@ interface WorkshopContextType {
 
   // Invoices & Payments
   updateInvoiceDiscount: (invoiceId: string, discount: number) => void;
-  recordPayment: (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => void;
+  recordPayment: (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => Promise<boolean>;
   deleteInvoice: (id: string) => void;
 
-  // Expenses
+  // Expenses & Cash Boxes
   addExpense: (expense: Omit<Expense, 'id' | 'paidBy'>) => void;
   deleteExpense: (id: string) => void;
+  transferBetweenCashBoxes: (
+    fromCashBox: string,
+    toCashBox: string,
+    amount: number,
+    transferDate: string,
+    notes?: string,
+  ) => Promise<boolean>;
+  closeDailyShift: (
+    cashBox: string,
+    shiftDate: string,
+    countedBalance: number,
+    notes?: string,
+  ) => Promise<ShiftClosure | null>;
 
   // Users / Technicians
   users: User[];
@@ -179,8 +198,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [cashBoxes, setCashBoxes] = useState<CashBox[]>([]);
+  const [cashBoxTransfers, setCashBoxTransfers] = useState<CashBoxTransfer[]>([]);
+  const [shiftClosures, setShiftClosures] = useState<ShiftClosure[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -215,8 +237,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSuppliers([]);
     setPurchaseOrders([]);
     setInvoices([]);
+    setPayments([]);
     setExpenses([]);
     setCashBoxes([]);
+    setCashBoxTransfers([]);
+    setShiftClosures([]);
     setNotifications([]);
     setActivityLogs([]);
     setUsers([]);
@@ -242,8 +267,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSuppliers(d.suppliers || []);
     setPurchaseOrders(d.purchaseOrders || []);
     setInvoices(d.invoices || []);
+    setPayments(d.payments || []);
     setExpenses(d.expenses || []);
     setCashBoxes(d.cashBoxes || []);
+    setCashBoxTransfers(d.cashBoxTransfers || []);
+    setShiftClosures(d.shiftClosures || []);
     setNotifications(d.notifications || []);
     setUsers(d.users || []);
     setActivityLogs(d.activityLogs || []);
@@ -820,20 +848,25 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })();
   };
 
-  const recordPayment = (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => {
-    void (async () => {
-      const res = await requestJson(`/api/invoices/${encodeURIComponent(invoiceId)}/payments`, {
-        method: 'POST',
-        body: JSON.stringify({
-          amount: Number(amount),
-          paymentMethod: method,
-          cashBoxName,
-        }),
-      });
-      if (res?.invoice) {
-        await refreshData();
-      }
-    })();
+  const recordPayment = async (
+    invoiceId: string,
+    amount: number,
+    method: PaymentMethod,
+    cashBoxName: string,
+  ): Promise<boolean> => {
+    const res = await requestJson(`/api/invoices/${encodeURIComponent(invoiceId)}/payments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: Number(amount),
+        paymentMethod: method,
+        cashBoxName,
+      }),
+    });
+    if (res?.invoice) {
+      await refreshData();
+      return true;
+    }
+    return false;
   };
 
   const deleteInvoice = (id: string) => {
@@ -848,22 +881,22 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // ---- Customers & Vehicles ----
-  const addCustomer = (custData: Omit<Customer, 'id' | 'createdAt'>) => {
-    void (async () => {
-      const res = await requestJson('/api/customers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: custData.name,
-          phone: custData.phone,
-          email: custData.email || undefined,
-          address: custData.address || undefined,
-          notes: custData.notes || undefined,
-        }),
-      });
-      if (res?.customer) {
-        setCustomers((prev) => [res.customer, ...prev]);
-      }
-    })();
+  const addCustomer = async (custData: Omit<Customer, 'id' | 'createdAt'>): Promise<Customer | null> => {
+    const res = await requestJson('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: custData.name,
+        phone: custData.phone,
+        email: custData.email || undefined,
+        address: custData.address || undefined,
+        notes: custData.notes || undefined,
+      }),
+    });
+    if (res?.customer) {
+      setCustomers((prev) => [res.customer, ...prev]);
+      return res.customer as Customer;
+    }
+    return null;
   };
 
   const updateCustomer = (id: string, updates: Partial<Customer>) => {
@@ -895,25 +928,25 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })();
   };
 
-  const addVehicle = (vehData: Omit<Vehicle, 'id'>) => {
-    void (async () => {
-      const res = await requestJson('/api/vehicles', {
-        method: 'POST',
-        body: JSON.stringify({
-          customerId: vehData.customerId,
-          plateNumber: vehData.plateNumber,
-          make: vehData.make,
-          model: vehData.model,
-          year: Number(vehData.year),
-          chassisNumber: vehData.chassisNumber || '',
-          color: vehData.color || '',
-          currentMileage: Number(vehData.currentMileage) || 0,
-        }),
-      });
-      if (res?.vehicle) {
-        setVehicles((prev) => [res.vehicle, ...prev]);
-      }
-    })();
+  const addVehicle = async (vehData: Omit<Vehicle, 'id'>): Promise<Vehicle | null> => {
+    const res = await requestJson('/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerId: vehData.customerId,
+        plateNumber: vehData.plateNumber,
+        make: vehData.make,
+        model: vehData.model,
+        year: Number(vehData.year),
+        chassisNumber: vehData.chassisNumber || '',
+        color: vehData.color || '',
+        currentMileage: Number(vehData.currentMileage) || 0,
+      }),
+    });
+    if (res?.vehicle) {
+      setVehicles((prev) => [res.vehicle, ...prev]);
+      return res.vehicle as Vehicle;
+    }
+    return null;
   };
 
   const updateVehicle = (id: string, updates: Partial<Vehicle>) => {
@@ -1086,6 +1119,53 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })();
   };
 
+  // ---- Cash Box Transfers & Daily Shift Closeout ----
+  const transferBetweenCashBoxes = async (
+    fromCashBox: string,
+    toCashBox: string,
+    amount: number,
+    transferDate: string,
+    notes?: string,
+  ): Promise<boolean> => {
+    const res = await requestJson('/api/cash-boxes/transfer', {
+      method: 'POST',
+      body: JSON.stringify({
+        fromCashBox,
+        toCashBox,
+        amount: Number(amount),
+        transferDate: transferDate || undefined,
+        notes: notes?.trim() ? notes.trim() : undefined,
+      }),
+    });
+    if (res?.transfer) {
+      await refreshData();
+      return true;
+    }
+    return false;
+  };
+
+  const closeDailyShift = async (
+    cashBox: string,
+    shiftDate: string,
+    countedBalance: number,
+    notes?: string,
+  ): Promise<ShiftClosure | null> => {
+    const res = await requestJson('/api/cash-boxes/shift-close', {
+      method: 'POST',
+      body: JSON.stringify({
+        cashBox,
+        shiftDate: shiftDate || undefined,
+        countedBalance: Number(countedBalance),
+        notes: notes?.trim() ? notes.trim() : undefined,
+      }),
+    });
+    if (res?.shiftClosure) {
+      await refreshData();
+      return res.shiftClosure as ShiftClosure;
+    }
+    return null;
+  };
+
   // ---- Staff / Technicians ----
   const addUser = (userData: Omit<User, 'id'>) => {
     void (async () => {
@@ -1218,8 +1298,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         suppliers,
         purchaseOrders,
         invoices,
+        payments,
         expenses,
         cashBoxes,
+        cashBoxTransfers,
+        shiftClosures,
         notifications,
         activityLogs,
         securityAlertCount,
@@ -1255,6 +1338,8 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteInvoice,
         addExpense,
         deleteExpense,
+        transferBetweenCashBoxes,
+        closeDailyShift,
         markAllNotificationsRead,
         clearAllDemoData,
         exportDatabase,

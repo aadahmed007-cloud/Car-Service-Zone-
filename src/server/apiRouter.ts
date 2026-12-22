@@ -8,6 +8,7 @@ import { db } from '../db/index.ts';
 import {
   activityLogs,
   cashBoxes,
+  cashBoxTransfers,
   customers,
   expenses,
   invoices,
@@ -15,6 +16,7 @@ import {
   parts,
   payments,
   purchaseOrders,
+  shiftClosures,
   staffMembers,
   suppliers,
   uploadedFiles,
@@ -35,6 +37,7 @@ import {
   adminUserUpdateSchema,
   appUserRoleUpdateSchema,
   backupImportSchema,
+  cashBoxTransferCreateSchema,
   convertInvoiceSchema,
   customerCreateSchema,
   customerUpdateSchema,
@@ -47,6 +50,7 @@ import {
   recordPaymentSchema,
   safeId,
   settingsUpdateSchema,
+  shiftClosureCreateSchema,
   staffCreateSchema,
   staffUpdateSchema,
   stockAdjustSchema,
@@ -183,8 +187,11 @@ apiRouter.get('/bootstrap', async (req: AuthRequest, res) => {
     const scopedData = {
       ...data,
       invoices: user.role === 'technician' ? [] : data.invoices,
+      payments: user.role === 'technician' ? [] : data.payments,
       expenses: user.role === 'owner' || user.role === 'accountant' ? data.expenses : [],
       cashBoxes: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxes : [],
+      cashBoxTransfers: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxTransfers : [],
+      shiftClosures: user.role === 'owner' || user.role === 'accountant' ? data.shiftClosures : [],
       activityLogs: user.role === 'owner' ? data.activityLogs : [],
     };
     res.json({ user, data: scopedData });
@@ -1698,16 +1705,19 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
         .returning();
 
-      await tx.insert(payments).values({
-        workspaceId: user.workspaceId,
-        id: `pay-${crypto.randomUUID().slice(0, 8)}`,
-        invoiceId: inv.id,
-        amount: safeAmount,
-        paymentMethod: input.paymentMethod,
-        paymentDate: new Date().toISOString().substring(0, 10),
-        cashBox: input.cashBoxName,
-        receivedBy: user.displayName,
-      });
+      const [insertedPayment] = await tx
+        .insert(payments)
+        .values({
+          workspaceId: user.workspaceId,
+          id: `pay-${crypto.randomUUID().slice(0, 8)}`,
+          invoiceId: inv.id,
+          amount: safeAmount,
+          paymentMethod: input.paymentMethod,
+          paymentDate: new Date().toISOString().substring(0, 10),
+          cashBox: input.cashBoxName,
+          receivedBy: user.displayName,
+        })
+        .returning();
 
       const [cb] = await tx
         .select()
@@ -1723,7 +1733,7 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .set({ balance: roundMoney(cb.balance + safeAmount) })
         .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
 
-      return updatedInv;
+      return { updatedInv, insertedPayment };
     });
 
     await logSecurityEvent({
@@ -1735,8 +1745,9 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
       ipAddress: getClientIp(req),
     });
 
-    const { workspaceId: _w, createdAt: _c, ...out } = result;
-    res.json({ invoice: out });
+    const { workspaceId: _w, createdAt: _c, ...out } = result.updatedInv;
+    const { workspaceId: _pw, createdAt: _pc, ...paymentOut } = result.insertedPayment;
+    res.json({ invoice: out, payment: paymentOut });
   } catch (err) {
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
@@ -1756,7 +1767,36 @@ apiRouter.delete('/invoices/:id', requireRole('owner'), async (req: AuthRequest,
         .for('update');
       if (!inv) throw new Error('الفاتورة غير موجودة.');
 
-      if (inv.paidAmount > 0 && inv.cashBox) {
+      const invPayments = await tx
+        .select()
+        .from(payments)
+        .where(and(eq(payments.workspaceId, user.workspaceId), eq(payments.invoiceId, id)));
+
+      if (invPayments.length > 0) {
+        const refundByBox = new Map<string, number>();
+        for (const p of invPayments) {
+          if (p.cashBox && p.amount > 0) {
+            refundByBox.set(p.cashBox, roundMoney((refundByBox.get(p.cashBox) || 0) + p.amount));
+          }
+        }
+        for (const [boxName, refundTotal] of refundByBox.entries()) {
+          const [cb] = await tx
+            .select()
+            .from(cashBoxes)
+            .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, boxName)))
+            .limit(1)
+            .for('update');
+          if (cb) {
+            await tx
+              .update(cashBoxes)
+              .set({ balance: roundMoney(Math.max(0, cb.balance - refundTotal)) })
+              .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
+          }
+        }
+        await tx
+          .delete(payments)
+          .where(and(eq(payments.workspaceId, user.workspaceId), eq(payments.invoiceId, id)));
+      } else if (inv.paidAmount > 0 && inv.cashBox) {
         const [cb] = await tx
           .select()
           .from(cashBoxes)
@@ -1853,6 +1893,184 @@ apiRouter.delete('/expenses/:id', requireRole('owner', 'accountant'), async (req
       await tx.delete(expenses).where(and(eq(expenses.workspaceId, user.workspaceId), eq(expenses.id, id)));
     });
     res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+// ---- CASH BOX TRANSFERS & DAILY SHIFT CLOSEOUT ----
+apiRouter.post('/cash-boxes/transfer', requireRole('owner', 'accountant'), async (req: AuthRequest, res) => {
+  const input = parseBody(cashBoxTransferCreateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+
+  if (input.fromCashBox === input.toCashBox) {
+    res.status(400).json({ error: 'لا يمكن التحويل إلى نفس الخزينة.' });
+    return;
+  }
+
+  try {
+    const inserted = await db.transaction(async (tx) => {
+      const amount = roundMoney(input.amount);
+      const [fromBox] = await tx
+        .select()
+        .from(cashBoxes)
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.fromCashBox)))
+        .limit(1)
+        .for('update');
+      if (!fromBox) {
+        throw new Error('الخزينة المحوّل منها غير موجودة.');
+      }
+
+      const [toBox] = await tx
+        .select()
+        .from(cashBoxes)
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.toCashBox)))
+        .limit(1)
+        .for('update');
+      if (!toBox) {
+        throw new Error('الخزينة المحوّل إليها غير موجودة.');
+      }
+
+      if (roundMoney(fromBox.balance) + 0.001 < amount) {
+        throw new Error(`رصيد (${fromBox.name}) غير كافٍ لإتمام التحويل (${fromBox.balance}).`);
+      }
+
+      await tx
+        .update(cashBoxes)
+        .set({ balance: roundMoney(fromBox.balance - amount) })
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, fromBox.id)));
+
+      await tx
+        .update(cashBoxes)
+        .set({ balance: roundMoney(toBox.balance + amount) })
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, toBox.id)));
+
+      const [row] = await tx
+        .insert(cashBoxTransfers)
+        .values({
+          workspaceId: user.workspaceId,
+          id: `TRF-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+          fromCashBox: fromBox.name,
+          toCashBox: toBox.name,
+          amount,
+          transferDate: input.transferDate || new Date().toISOString().substring(0, 10),
+          notes: input.notes || null,
+          createdBy: user.displayName,
+        })
+        .returning();
+
+      return row;
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'تحويل بين الخزائن',
+      details: `تحويل ${roundMoney(input.amount)} من ${input.fromCashBox} إلى ${input.toCashBox}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const { workspaceId: _w, createdAt: _c, ...out } = inserted;
+    res.status(201).json({ transfer: { ...out, notes: out.notes ?? undefined } });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.post('/cash-boxes/shift-close', requireRole('owner', 'accountant'), async (req: AuthRequest, res) => {
+  const input = parseBody(shiftClosureCreateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+  const shiftDate = input.shiftDate || new Date().toISOString().substring(0, 10);
+
+  try {
+    const inserted = await db.transaction(async (tx) => {
+      const [cb] = await tx
+        .select()
+        .from(cashBoxes)
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.cashBox)))
+        .limit(1)
+        .for('update');
+      if (!cb) {
+        throw new Error('الخزينة المحددة غير موجودة.');
+      }
+
+      const dayPayments = await tx
+        .select()
+        .from(payments)
+        .where(
+          and(
+            eq(payments.workspaceId, user.workspaceId),
+            eq(payments.cashBox, cb.name),
+            eq(payments.paymentDate, shiftDate),
+          ),
+        );
+
+      let cashCollected = 0;
+      let cardCollected = 0;
+      let transferCollected = 0;
+      for (const p of dayPayments) {
+        if (p.paymentMethod === 'cash') cashCollected = roundMoney(cashCollected + p.amount);
+        else if (p.paymentMethod === 'card') cardCollected = roundMoney(cardCollected + p.amount);
+        else if (p.paymentMethod === 'transfer') transferCollected = roundMoney(transferCollected + p.amount);
+      }
+
+      const dayExpenses = await tx
+        .select()
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.workspaceId, user.workspaceId),
+            eq(expenses.cashBox, cb.name),
+            eq(expenses.expenseDate, shiftDate),
+          ),
+        );
+
+      let expensesTotal = 0;
+      for (const e of dayExpenses) {
+        expensesTotal = roundMoney(expensesTotal + e.amount);
+      }
+
+      const expectedBalance = roundMoney(cb.balance);
+      const countedBalance = roundMoney(input.countedBalance);
+      const difference = roundMoney(countedBalance - expectedBalance);
+
+      const [row] = await tx
+        .insert(shiftClosures)
+        .values({
+          workspaceId: user.workspaceId,
+          id: `SHF-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+          cashBox: cb.name,
+          shiftDate,
+          expectedBalance,
+          countedBalance,
+          difference,
+          cashCollected,
+          cardCollected,
+          transferCollected,
+          expensesTotal,
+          notes: input.notes || null,
+          closedBy: user.displayName,
+        })
+        .returning();
+
+      return row;
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'تقفيل وردية يومية',
+      details: `تقفيل ${input.cashBox} بتاريخ ${shiftDate} (متوقع: ${inserted.expectedBalance} / فعلي: ${inserted.countedBalance})`,
+      severity: Math.abs(inserted.difference) > 0.01 ? 'warning' : 'info',
+      ipAddress: getClientIp(req),
+    });
+
+    const { workspaceId: _w, createdAt: _c, ...out } = inserted;
+    res.status(201).json({ shiftClosure: { ...out, notes: out.notes ?? undefined } });
   } catch (err) {
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
@@ -2533,6 +2751,8 @@ apiRouter.post('/admin/clear-all-data', sensitiveMutationLimiter, requireRole('o
       await tx.delete(workOrders).where(eq(workOrders.workspaceId, user.workspaceId));
       await tx.delete(purchaseOrders).where(eq(purchaseOrders.workspaceId, user.workspaceId));
       await tx.delete(expenses).where(eq(expenses.workspaceId, user.workspaceId));
+      await tx.delete(cashBoxTransfers).where(eq(cashBoxTransfers.workspaceId, user.workspaceId));
+      await tx.delete(shiftClosures).where(eq(shiftClosures.workspaceId, user.workspaceId));
       await tx.delete(vehicles).where(eq(vehicles.workspaceId, user.workspaceId));
       await tx.delete(customers).where(eq(customers.workspaceId, user.workspaceId));
       await tx.delete(parts).where(eq(parts.workspaceId, user.workspaceId));

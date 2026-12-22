@@ -32,6 +32,8 @@ export const AppContent: React.FC = () => {
   const { authUser, isAuthLoading, authError, currentRole, themeMode, toastError, clearToastError } = useWorkshop();
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [selectedWorkOrderId, setSelectedWorkOrderId] = useState<string | null>(null);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
   // Modal Open States
   const [isNewWorkOrderOpen, setIsNewWorkOrderOpen] = useState(false);
@@ -65,6 +67,16 @@ export const AppContent: React.FC = () => {
     setActiveTab('workorders');
   };
 
+  const handleOpenInvoice = (id: string) => {
+    setSelectedInvoiceId(id);
+    setActiveTab('invoices');
+  };
+
+  const handleOpenCustomer = (id: string) => {
+    setSelectedCustomerId(id);
+    setActiveTab('customers');
+  };
+
   const handleOpenInvoiceModalForWO = (id: string) => {
     setInvoiceWorkOrderId(id);
   };
@@ -76,6 +88,8 @@ export const AppContent: React.FC = () => {
         <Navbar
           onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
           onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+          onSelectInvoice={(id) => handleOpenInvoice(id)}
+          onSelectCustomer={(id) => handleOpenCustomer(id)}
           onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
           onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
           setActiveTab={setActiveTab}
@@ -122,12 +136,16 @@ export const AppContent: React.FC = () => {
               onOpenNewVehicle={() => setIsNewVehicleOpen(true)}
               onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
               setActiveTab={setActiveTab}
+              selectedCustomerId={selectedCustomerId}
+              onSelectCustomer={setSelectedCustomerId}
             />
           )}
 
           {activeTab === 'invoices' && (
             <InvoicesPaymentsView
               onOpenInvoiceModal={handleOpenInvoiceModalForWO}
+              selectedInvoiceId={selectedInvoiceId}
+              onSelectInvoice={setSelectedInvoiceId}
             />
           )}
 

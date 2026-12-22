@@ -217,6 +217,31 @@ export interface CashBox {
   balance: number;
 }
 
+export interface CashBoxTransfer {
+  id: string;
+  fromCashBox: string;
+  toCashBox: string;
+  amount: number;
+  transferDate: string;
+  notes?: string;
+  createdBy: string;
+}
+
+export interface ShiftClosure {
+  id: string;
+  cashBox: string;
+  shiftDate: string;
+  expectedBalance: number;
+  countedBalance: number;
+  difference: number;
+  cashCollected: number;
+  cardCollected: number;
+  transferCollected: number;
+  expensesTotal: number;
+  notes?: string;
+  closedBy: string;
+}
+
 export interface WorkshopSettings {
   name: string;
   tagline: string;

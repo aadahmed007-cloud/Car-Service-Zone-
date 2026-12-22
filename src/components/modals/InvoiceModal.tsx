@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { X, Printer, CheckCircle2, Receipt, Car, User, Clock, AlertCircle, ArrowLeft, Wrench } from 'lucide-react';
+import { X, Printer, CheckCircle2, Receipt, Car, User, Clock, AlertCircle, ArrowLeft, Wrench, MessageCircle, FileDown, Loader2 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { Invoice } from '../../types';
 import { PrintableInvoice } from '../shared/PrintableInvoice';
+import { buildInvoiceWhatsAppMessage, buildSafeWhatsAppUrl } from '../../utils/whatsapp';
+import { buildInvoiceDocumentHtml, exportStandalonePdf } from '../../utils/printDocument';
 
 interface InvoiceModalProps {
   workOrderId: string | null;
@@ -12,13 +14,14 @@ interface InvoiceModalProps {
 }
 
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen, onClose, onInvoiceCreated }) => {
-  const { workOrders, invoices, convertWorkOrderToInvoice, updateWorkOrderStatus, settings } = useWorkshop();
+  const { workOrders, invoices, customers, vehicles, convertWorkOrderToInvoice, updateWorkOrderStatus, settings } = useWorkshop();
   
   // Track modal step: 'preview' (review & issue/print) or 'confirm_close' (prompt to close maintenance)
   const [step, setStep] = useState<'preview' | 'confirm_close'>('preview');
   const [createdInvoiceId, setCreatedInvoiceId] = useState<string | null>(null);
   const [createdInvoice, setCreatedInvoice] = useState<Invoice | null>(null);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   if (!isOpen || !workOrderId) return null;
@@ -29,6 +32,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
   const printedInvoice =
     (createdInvoiceId ? invoices.find(i => i.id === createdInvoiceId) : null) ||
     createdInvoice;
+  const customerPhone =
+    customers.find(c => c.id === workOrder.customerId)?.phone ||
+    customers.find(c => c.name === workOrder.customerName)?.phone ||
+    '';
 
   const handleIssueAndPrint = async () => {
     const inv = await convertWorkOrderToInvoice(workOrderId);
@@ -245,7 +252,56 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({ workOrderId, isOpen,
             )}
 
             {/* Confirmation Buttons */}
-            <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              {printedInvoice && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isDownloadingPdf}
+                    onClick={async () => {
+                      setIsDownloadingPdf(true);
+                      try {
+                        const cust = customers.find(c => c.id === workOrder.customerId) || null;
+                        const veh = vehicles.find(v => v.id === workOrder.vehicleId) || null;
+                        const html = buildInvoiceDocumentHtml(printedInvoice, settings, {
+                          workOrder,
+                          customer: cust,
+                          vehicle: veh,
+                        });
+                        const res = await exportStandalonePdf(
+                          html,
+                          `فاتورة ${printedInvoice.id}`,
+                          `invoice-${printedInvoice.id}.pdf`
+                        );
+                        if (res.ok) {
+                          setSuccessToast(`تم تحميل ملف PDF للفاتورة (${printedInvoice.id}) بنجاح.`);
+                          setTimeout(() => setSuccessToast(null), 3500);
+                        }
+                      } finally {
+                        setIsDownloadingPdf(false);
+                      }
+                    }}
+                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 bg-orange-500/20 hover:bg-orange-500/30 disabled:opacity-60 text-orange-300 border border-orange-500/40 font-bold px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+                  >
+                    {isDownloadingPdf ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileDown className="w-4 h-4" />
+                    )}
+                    <span>تحميل PDF</span>
+                  </button>
+                  <a
+                    href={buildSafeWhatsAppUrl(customerPhone, buildInvoiceWhatsAppMessage(printedInvoice, settings))}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-bold px-4 py-2.5 rounded-xl transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>إرسال واتساب</span>
+                  </a>
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={handleKeepWorkOrderOpen}

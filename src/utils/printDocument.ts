@@ -1,4 +1,4 @@
-import { Customer, Invoice, Vehicle, WorkOrder, WorkshopSettings } from '../types';
+import { Customer, Invoice, Payment, ShiftClosure, Vehicle, WorkOrder, WorkshopSettings } from '../types';
 import { PrintHtmlResult } from '../types/electron';
 
 const escapeHtml = (value: unknown): string => {
@@ -498,7 +498,10 @@ export interface InvoiceDocumentExtras {
   workOrder?: WorkOrder | null;
   customer?: Customer | null;
   vehicle?: Vehicle | null;
+  payments?: Payment[];
 }
+
+export type PrintDocumentFormat = 'a4' | 'thermal80';
 
 const getClassicInvoiceStyles = (): string => `
   @page {
@@ -1219,6 +1222,278 @@ export const buildInvoiceDocumentHtml = (
   return wrapClassicInvoiceDocument(`فاتورة ${invoice.id} - ${settings.name}`, pageContent);
 };
 
+export const buildThermalReceiptHtml = (
+  invoice: Invoice,
+  settings: WorkshopSettings,
+  extras?: InvoiceDocumentExtras
+): string => {
+  const workOrder = extras?.workOrder ?? null;
+  const customer = extras?.customer ?? null;
+  const invoicePayments = extras?.payments ?? [];
+
+  const currency = escapeHtml(settings.currency || 'ج.م');
+  const statusLabel = getInvoiceStatusLabel(invoice.status);
+  const paymentMethodLabel = getPaymentMethodLabel(invoice.paymentMethod);
+  const customerPhone = customer?.phone || '';
+  const plateNumber = workOrder?.plateNumber || invoice.plateNumber || '';
+
+  const items: Array<{ desc: string; qty: number; total: number }> = [];
+  if (workOrder && (workOrder.parts.length > 0 || workOrder.services.length > 0)) {
+    workOrder.parts.forEach((p) => {
+      items.push({ desc: p.partName, qty: p.quantity, total: p.totalPrice });
+    });
+    workOrder.services.forEach((s) => {
+      items.push({ desc: s.serviceName, qty: 1, total: s.cost });
+    });
+  } else {
+    invoice.itemsSummary.forEach((it) => {
+      items.push({ desc: it.description, qty: 1, total: it.amount });
+    });
+  }
+
+  const itemRowsHtml =
+    items.length > 0
+      ? items
+          .map(
+            (it) => `
+          <tr>
+            <td class="tr-desc">${escapeHtml(it.desc)}</td>
+            <td class="tr-qty"><span class="tr-num">${formatPlainNumber(it.qty)}</span></td>
+            <td class="tr-amt"><span class="tr-num">${formatInvoiceAmount(it.total)}</span></td>
+          </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="3" style="text-align:center;padding:8px 0;">لا توجد بنود مسجلة</td></tr>`;
+
+  const paymentsBlockHtml =
+    invoicePayments.length > 0
+      ? `
+      <div class="tr-divider"></div>
+      <div class="tr-section-title">سجل الدفعات</div>
+      <div class="tr-payments">
+        ${invoicePayments
+          .map(
+            (p) => `
+          <div class="tr-kv">
+            <span>${escapeHtml(p.paymentDate)} (${escapeHtml(getPaymentMethodLabel(p.paymentMethod) || p.paymentMethod)})</span>
+            <strong class="tr-num">${formatInvoiceAmount(p.amount)} ${currency}</strong>
+          </div>`
+          )
+          .join('')}
+      </div>`
+      : '';
+
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data: blob: 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:;" />
+  <title>${escapeHtml(`إيصال ${invoice.id} - ${settings.name}`)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    @page {
+      size: 80mm auto;
+      margin: 2mm;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #000000;
+      direction: rtl;
+      font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+      font-size: 9pt;
+      line-height: 1.38;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .thermal-sheet {
+      width: 76mm;
+      max-width: 100%;
+      margin: 0 auto;
+      padding: 3mm 2.5mm 4mm;
+      background: #ffffff;
+      color: #000000;
+    }
+    @media print {
+      .thermal-sheet {
+        width: 100%;
+        padding: 1mm 1.5mm 2mm;
+      }
+    }
+    .tr-num {
+      font-variant-numeric: tabular-nums;
+      unicode-bidi: isolate;
+      direction: ltr;
+      display: inline-block;
+    }
+    .tr-header {
+      text-align: center;
+      padding-bottom: 6px;
+    }
+    .tr-brand {
+      margin: 0;
+      font-size: 13.5pt;
+      font-weight: 800;
+      line-height: 1.25;
+    }
+    .tr-sub {
+      margin: 2px 0 0;
+      font-size: 8pt;
+      font-weight: 600;
+    }
+    .tr-title {
+      margin: 6px 0 2px;
+      font-size: 10pt;
+      font-weight: 800;
+      border: 1.5px solid #000000;
+      padding: 2px 6px;
+      display: inline-block;
+    }
+    .tr-divider {
+      border-top: 1px dashed #000000;
+      margin: 6px 0;
+    }
+    .tr-solid {
+      border-top: 1.5px solid #000000;
+      margin: 6px 0;
+    }
+    .tr-kv {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 8.3pt;
+      margin: 2px 0;
+    }
+    .tr-kv strong {
+      font-weight: 800;
+      text-align: left;
+    }
+    table.tr-items {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 8.1pt;
+      margin: 4px 0;
+    }
+    table.tr-items th {
+      border-bottom: 1.5px solid #000000;
+      border-top: 1px solid #000000;
+      padding: 4px 2px;
+      font-weight: 800;
+      text-align: right;
+    }
+    table.tr-items td {
+      padding: 4px 2px;
+      border-bottom: 1px dotted #64748b;
+      vertical-align: top;
+    }
+    .tr-desc {
+      text-align: right;
+      word-break: break-word;
+    }
+    .tr-qty {
+      text-align: center;
+      width: 30px;
+      white-space: nowrap;
+    }
+    .tr-amt {
+      text-align: left;
+      width: 62px;
+      white-space: nowrap;
+      font-weight: 700;
+    }
+    .tr-grand {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11pt;
+      font-weight: 800;
+      padding: 4px 0;
+      border-top: 1.5px solid #000000;
+      border-bottom: 1.5px solid #000000;
+      margin: 4px 0;
+    }
+    .tr-section-title {
+      font-size: 8.2pt;
+      font-weight: 800;
+      margin-bottom: 2px;
+    }
+    .tr-footer {
+      text-align: center;
+      font-size: 7.8pt;
+      margin-top: 8px;
+      font-weight: 600;
+    }
+    .tr-footer p {
+      margin: 2px 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="thermal-sheet">
+    <header class="tr-header">
+      <h1 class="tr-brand">${escapeHtml(settings.name)}</h1>
+      ${settings.tagline ? `<p class="tr-sub">${escapeHtml(settings.tagline)}</p>` : ''}
+      ${settings.address ? `<p class="tr-sub">${escapeHtml(settings.address)}</p>` : ''}
+      ${settings.phone ? `<p class="tr-sub">ت: <span class="tr-num">${escapeHtml(settings.phone)}</span></p>` : ''}
+      ${settings.vatNumber ? `<p class="tr-sub">ضريبي: <span class="tr-num">${escapeHtml(settings.vatNumber)}</span></p>` : ''}
+      <div class="tr-title">إيصال فاتورة (${escapeHtml(statusLabel)})</div>
+    </header>
+
+    <div class="tr-divider"></div>
+
+    <section>
+      <div class="tr-kv"><span>رقم الفاتورة:</span><strong class="tr-num">${escapeHtml(invoice.id)}</strong></div>
+      <div class="tr-kv"><span>التاريخ:</span><strong class="tr-num">${escapeHtml(formatInvoiceDate(invoice.issueDate))}</strong></div>
+      <div class="tr-kv"><span>العميل:</span><strong>${escapeHtml(invoice.customerName)}</strong></div>
+      ${customerPhone ? `<div class="tr-kv"><span>الهاتف:</span><strong class="tr-num">${escapeHtml(customerPhone)}</strong></div>` : ''}
+      <div class="tr-kv"><span>السيارة:</span><strong>${escapeHtml(invoice.vehicleName)}</strong></div>
+      ${plateNumber ? `<div class="tr-kv"><span>اللوحة:</span><strong class="tr-num">${escapeHtml(plateNumber)}</strong></div>` : ''}
+      ${paymentMethodLabel ? `<div class="tr-kv"><span>طريقة الدفع:</span><strong>${escapeHtml(paymentMethodLabel)}</strong></div>` : ''}
+    </section>
+
+    <table class="tr-items">
+      <thead>
+        <tr>
+          <th class="tr-desc">البند</th>
+          <th class="tr-qty" style="text-align:center;">ك</th>
+          <th class="tr-amt" style="text-align:left;">القيمة</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRowsHtml}
+      </tbody>
+    </table>
+
+    <section>
+      <div class="tr-kv"><span>المجموع الفرعي:</span><strong class="tr-num">${formatInvoiceAmount(invoice.subtotal)} ${currency}</strong></div>
+      ${invoice.discount > 0 ? `<div class="tr-kv"><span>الخصم:</span><strong class="tr-num">-${formatInvoiceAmount(invoice.discount)} ${currency}</strong></div>` : ''}
+      ${invoice.taxAmount > 0 ? `<div class="tr-kv"><span>الضريبة (${formatPlainNumber(settings.vatPercentage)}%):</span><strong class="tr-num">${formatInvoiceAmount(invoice.taxAmount)} ${currency}</strong></div>` : ''}
+      <div class="tr-grand">
+        <span>الإجمالي</span>
+        <span class="tr-num">${formatInvoiceAmount(invoice.totalAmount)} ${currency}</span>
+      </div>
+      <div class="tr-kv"><span>المدفوع:</span><strong class="tr-num">${formatInvoiceAmount(invoice.paidAmount)} ${currency}</strong></div>
+      <div class="tr-kv"><span>المتبقي:</span><strong class="tr-num">${formatInvoiceAmount(invoice.remainingAmount)} ${currency}</strong></div>
+    </section>
+
+    ${paymentsBlockHtml}
+
+    <div class="tr-solid"></div>
+    <footer class="tr-footer">
+      ${settings.footerNote ? `<p><strong>${escapeHtml(settings.footerNote)}</strong></p>` : '<p><strong>شكراً لثقتكم بنا</strong></p>'}
+      <p>احتفظ بالإيصال للمتابعة والضمان</p>
+    </footer>
+  </main>
+</body>
+</html>`;
+};
+
 export const buildWorkOrderDocumentHtml = (
   workOrder: WorkOrder,
   settings: WorkshopSettings
@@ -1399,6 +1674,137 @@ export const buildWorkOrderDocumentHtml = (
   return wrapHtmlDocument(`كارت صيانة ${workOrder.id} - ${settings.name}`, body);
 };
 
+export const buildShiftClosureDocumentHtml = (
+  closure: ShiftClosure,
+  settings: WorkshopSettings
+): string => {
+  const safeLogoUrl = sanitizeImageUrl(settings.logoUrl);
+  const currency = escapeHtml(settings.currency);
+  const totalCollected = closure.cashCollected + closure.cardCollected + closure.transferCollected;
+  const diffLabel =
+    Math.abs(closure.difference) < 0.01
+      ? 'مطابق تماماً'
+      : closure.difference > 0
+        ? `زيادة (+${formatAmount(closure.difference)} ${currency})`
+        : `عجز (${formatAmount(closure.difference)} ${currency})`;
+
+  const contactLines = [
+    settings.address ? `<div><span>العنوان:</span> ${escapeHtml(settings.address)}</div>` : '',
+    settings.phone ? `<div><span>الهاتف:</span> <span class="num">${escapeHtml(settings.phone)}</span></div>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const body = `
+    <header class="doc-header">
+      <div class="brand-block">
+        ${safeLogoUrl ? `<img class="brand-logo" src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(settings.name)}" />` : ''}
+        <div>
+          <h1 class="brand-name">${escapeHtml(settings.name)}</h1>
+          ${settings.tagline ? `<p class="brand-tagline">${escapeHtml(settings.tagline)}</p>` : ''}
+          <div class="brand-meta">${contactLines}</div>
+        </div>
+      </div>
+
+      <div class="doc-title-block">
+        <h2 class="doc-type">تقرير تقفيل وردية يومية</h2>
+        <table class="doc-meta-table">
+          <tr>
+            <td class="doc-meta-label">رقم التقفيل</td>
+            <td class="doc-meta-value"><span class="mono">${escapeHtml(closure.id)}</span></td>
+          </tr>
+          <tr>
+            <td class="doc-meta-label">تاريخ الوردية</td>
+            <td class="doc-meta-value"><span class="num">${escapeHtml(closure.shiftDate)}</span></td>
+          </tr>
+          <tr>
+            <td class="doc-meta-label">الخزينة</td>
+            <td class="doc-meta-value">${escapeHtml(closure.cashBox)}</td>
+          </tr>
+          <tr>
+            <td class="doc-meta-label">المسؤول عن التقفيل</td>
+            <td class="doc-meta-value">${escapeHtml(closure.closedBy)}</td>
+          </tr>
+        </table>
+      </div>
+    </header>
+
+    <section class="section-block">
+      <h3 class="section-title">ملخص حركة الوردية (${escapeHtml(closure.shiftDate)})</h3>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>البند المالي</th>
+            <th class="end" style="width:180px;">القيمة (${currency})</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>التحصيلات النقدية (نقدي)</td>
+            <td class="end"><span class="num">${formatAmount(closure.cashCollected)}</span> ${currency}</td>
+          </tr>
+          <tr>
+            <td>تحصيلات البطاقة (فيزا / شبكة)</td>
+            <td class="end"><span class="num">${formatAmount(closure.cardCollected)}</span> ${currency}</td>
+          </tr>
+          <tr>
+            <td>التحويلات البنكية</td>
+            <td class="end"><span class="num">${formatAmount(closure.transferCollected)}</span> ${currency}</td>
+          </tr>
+          <tr>
+            <td><strong>إجمالي التحصيلات خلال اليوم</strong></td>
+            <td class="end"><strong><span class="num">${formatAmount(totalCollected)}</span> ${currency}</strong></td>
+          </tr>
+          <tr>
+            <td>إجمالي المصروفات المسجلة من الخزينة</td>
+            <td class="end"><span class="num">${formatAmount(closure.expensesTotal)}</span> ${currency}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="summary-wrap" style="justify-content:flex-end;">
+      <table class="totals-table">
+        <tr>
+          <td class="label">الرصيد الدفتري المتوقع</td>
+          <td class="value"><span class="num">${formatAmount(closure.expectedBalance)}</span> ${currency}</td>
+        </tr>
+        <tr>
+          <td class="label">الرصيد الفعلي المعدود</td>
+          <td class="value"><span class="num">${formatAmount(closure.countedBalance)}</span> ${currency}</td>
+        </tr>
+        <tr class="grand-total">
+          <td class="label" style="color:#ffffff;">الفارق / المطابقة</td>
+          <td class="value" style="color:#ffffff;">${escapeHtml(diffLabel)}</td>
+        </tr>
+      </table>
+    </section>
+
+    ${closure.notes ? `
+    <section class="section-block" style="margin-top:20px;">
+      <h3 class="section-title">ملاحظات الوردية</h3>
+      <p class="notes-box">${escapeHtml(closure.notes)}</p>
+    </section>` : ''}
+
+    <section class="signatures">
+      <div class="signature-box">
+        <p class="signature-label">توقيع أمين الصندوق / المحاسب</p>
+        <div class="signature-line"></div>
+      </div>
+      <div class="signature-box">
+        <p class="signature-label">اعتماد مدير الورشة</p>
+        <div class="signature-line"></div>
+      </div>
+    </section>
+
+    <footer class="doc-footer">
+      <p>تم استخراج محضر تقفيل الوردية إلكترونياً من نظام إدارة الورشة</p>
+    </footer>
+  `;
+
+  return wrapHtmlDocument(`تقفيل وردية ${closure.id} - ${settings.name}`, body);
+};
+
 export const printStandaloneHtml = async (
   html: string,
   title: string
@@ -1484,17 +1890,259 @@ export const printStandaloneHtml = async (
   });
 };
 
+const sanitizePdfFileName = (rawName: string): string => {
+  const cleaned = (rawName || 'document')
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, '_')
+    .trim();
+  const base = cleaned || 'document';
+  return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+};
+
+const waitForImages = (doc: Document, timeoutMs = 2500): Promise<void> => {
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  if (imgs.length === 0) return Promise.resolve();
+
+  const loaders = imgs.map((img) => {
+    if (img.complete) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      img.addEventListener('load', () => resolve(), { once: true });
+      img.addEventListener('error', () => resolve(), { once: true });
+    });
+  });
+
+  return Promise.race([
+    Promise.all(loaders).then(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+};
+
+export const renderHtmlToPdfBlob = async (
+  html: string,
+  options?: { format?: PrintDocumentFormat }
+): Promise<Blob> => {
+  const format: PrintDocumentFormat = options?.format || 'a4';
+  const isThermal = format === 'thermal80';
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas'),
+    import('jspdf'),
+  ]);
+
+  const RENDER_WIDTH_PX = isThermal ? 302 : 794; // 80mm or 210mm @ 96dpi
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.setAttribute('sandbox', 'allow-same-origin');
+  iframe.style.position = 'fixed';
+  iframe.style.top = '0';
+  iframe.style.left = '-12000px';
+  iframe.style.width = `${RENDER_WIDTH_PX}px`;
+  iframe.style.height = isThermal ? '700px' : '1123px';
+  iframe.style.border = '0';
+  iframe.style.background = '#ffffff';
+  iframe.style.pointerEvents = 'none';
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('انتهت مهلة تحميل نموذج الفاتورة.')), 8000);
+      iframe.onload = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      iframe.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('تعذّر تحميل نموذج الفاتورة لتصدير PDF.'));
+      };
+      iframe.srcdoc = html;
+      document.body.appendChild(iframe);
+    });
+
+    const frameDoc = iframe.contentDocument;
+    const frameWin = iframe.contentWindow;
+    if (!frameDoc || !frameWin || !frameDoc.body) {
+      throw new Error('تعذّر قراءة محتوى المستند لإنشاء PDF.');
+    }
+
+    const fontsReady = (frameDoc as Document & { fonts?: FontFaceSet }).fonts?.ready;
+    if (fontsReady) {
+      await Promise.race([fontsReady, new Promise((r) => setTimeout(r, 2000))]);
+    }
+    await waitForImages(frameDoc, 2500);
+    // Allow final layout pass after Arabic font shaping
+    await new Promise((r) => setTimeout(r, 150));
+
+    const targetEl =
+      (frameDoc.querySelector('.thermal-sheet, .inv-page, .sheet') as HTMLElement | null) ||
+      frameDoc.body;
+    const fullHeight = Math.max(
+      targetEl.scrollHeight,
+      frameDoc.documentElement.scrollHeight,
+      isThermal ? 260 : 1000
+    );
+    iframe.style.height = `${fullHeight + 40}px`;
+
+    const canvas = await html2canvas(targetEl, {
+      scale: isThermal ? 3 : 2,
+      useCORS: true,
+      allowTaint: false,
+      backgroundColor: '#ffffff',
+      width: RENDER_WIDTH_PX,
+      windowWidth: RENDER_WIDTH_PX,
+      logging: false,
+    });
+
+    if (isThermal) {
+      const receiptWidthMm = 80;
+      const receiptHeightMm = Math.max(60, (canvas.height * receiptWidthMm) / canvas.width);
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: [receiptWidthMm, receiptHeightMm],
+        compress: true,
+      });
+      pdf.addImage(
+        canvas.toDataURL('image/png'),
+        'PNG',
+        0,
+        0,
+        receiptWidthMm,
+        receiptHeightMm,
+        undefined,
+        'FAST'
+      );
+      return pdf.output('blob');
+    }
+
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+      compress: true,
+    });
+
+    const pageWidthMm = pdf.internal.pageSize.getWidth(); // 210mm
+    const pageHeightMm = pdf.internal.pageSize.getHeight(); // 297mm
+    const imgWidthMm = pageWidthMm;
+    const imgHeightMm = (canvas.height * imgWidthMm) / canvas.width;
+
+    // Slight tolerance (1.5mm) prevents spawning a blank trailing page from rounding
+    if (imgHeightMm <= pageHeightMm + 1.5) {
+      const imgData = canvas.toDataURL('image/png');
+      pdf.addImage(imgData, 'PNG', 0, 0, imgWidthMm, Math.min(imgHeightMm, pageHeightMm), undefined, 'FAST');
+    } else {
+      const pxPerMm = canvas.width / pageWidthMm;
+      const sliceHeightPx = Math.floor(pageHeightMm * pxPerMm);
+      let yOffsetPx = 0;
+      let pageIndex = 0;
+
+      while (yOffsetPx < canvas.height) {
+        const remainingPx = canvas.height - yOffsetPx;
+        const currentSlicePx = Math.min(sliceHeightPx, remainingPx);
+        const sliceCanvas = document.createElement('canvas');
+        sliceCanvas.width = canvas.width;
+        sliceCanvas.height = currentSlicePx;
+        const ctx = sliceCanvas.getContext('2d');
+        if (!ctx) break;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+        ctx.drawImage(canvas, 0, yOffsetPx, canvas.width, currentSlicePx, 0, 0, canvas.width, currentSlicePx);
+
+        const sliceHeightMm = (currentSlicePx * pageWidthMm) / canvas.width;
+        if (pageIndex > 0) pdf.addPage();
+        pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', 0, 0, pageWidthMm, sliceHeightMm, undefined, 'FAST');
+
+        yOffsetPx += currentSlicePx;
+        pageIndex += 1;
+      }
+    }
+
+    return pdf.output('blob');
+  } finally {
+    if (iframe.parentNode) {
+      iframe.parentNode.removeChild(iframe);
+    }
+  }
+};
+
+const triggerBlobDownload = (blob: Blob, safeFileName: string): void => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = safeFileName;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+};
+
 export const exportStandalonePdf = async (
   html: string,
   title: string,
-  fileName: string
+  fileName: string,
+  format: PrintDocumentFormat = 'a4'
 ): Promise<PrintHtmlResult> => {
+  const safeFileName = sanitizePdfFileName(fileName);
+
   // Desktop Electron path: generates a real binary vector A4 PDF file (mPDF equivalent)
-  if (typeof window !== 'undefined' && window.electronAPI?.savePdf) {
-    return window.electronAPI.savePdf({ html, title, fileName });
+  if (format === 'a4' && typeof window !== 'undefined' && window.electronAPI?.savePdf) {
+    return window.electronAPI.savePdf({ html, title, fileName: safeFileName });
   }
 
-  // Web browser path: open native Print dialog on the isolated document ("Save as PDF" produces crisp vector Arabic text)
-  return printStandaloneHtml(html, title);
+  // Web browser path: render isolated Arabic RTL HTML to a real downloadable PDF file
+  try {
+    const blob = await renderHtmlToPdfBlob(html, { format });
+    triggerBlobDownload(blob, safeFileName);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذّر إنشاء وتنزيل ملف PDF.',
+    };
+  }
 };
+
+export const shareStandalonePdf = async (
+  html: string,
+  title: string,
+  fileName: string,
+  shareText?: string,
+  format: PrintDocumentFormat = 'a4'
+): Promise<{ ok: boolean; shared?: boolean; cancelled?: boolean; error?: string }> => {
+  const safeFileName = sanitizePdfFileName(fileName);
+
+  try {
+    const blob = await renderHtmlToPdfBlob(html, { format });
+    const pdfFile = new File([blob], safeFileName, { type: 'application/pdf' });
+
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [pdfFile] })
+    ) {
+      try {
+        await navigator.share({
+          title,
+          text: shareText || title,
+          files: [pdfFile],
+        });
+        return { ok: true, shared: true };
+      } catch (shareErr) {
+        if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+          return { ok: true, cancelled: true };
+        }
+        // Fallback to direct download if native share sheet fails
+      }
+    }
+
+    triggerBlobDownload(blob, safeFileName);
+    return { ok: true, shared: false };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'تعذّر تجهيز ملف PDF للمشاركة.',
+    };
+  }
+};
+
 

@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { X, Printer, FileDown, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
-import { exportStandalonePdf, printStandaloneHtml } from '../../utils/printDocument';
+import { X, Printer, FileDown, Loader2, AlertCircle, CheckCircle2, Share2 } from 'lucide-react';
+import {
+  exportStandalonePdf,
+  PrintDocumentFormat,
+  printStandaloneHtml,
+  shareStandalonePdf,
+} from '../../utils/printDocument';
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -8,6 +13,9 @@ interface PrintPreviewModalProps {
   title: string;
   htmlDocument: string;
   pdfFileName?: string;
+  shareText?: string;
+  printFormat?: PrintDocumentFormat;
+  onFormatChange?: (format: PrintDocumentFormat) => void;
   onConfirmPrint?: () => void;
 }
 
@@ -17,9 +25,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   title,
   htmlDocument,
   pdfFileName,
+  shareText,
+  printFormat = 'a4',
+  onFormatChange,
   onConfirmPrint,
 }) => {
-  const [busyAction, setBusyAction] = useState<'print' | 'pdf' | null>(null);
+  const activeFormat: PrintDocumentFormat = printFormat === 'thermal80' ? 'thermal80' : 'a4';
+  const isThermal = activeFormat === 'thermal80';
+  const [busyAction, setBusyAction] = useState<'print' | 'pdf' | 'share' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -81,7 +94,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       const result = await exportStandalonePdf(
         htmlDocument,
         title,
-        pdfFileName || `${title}.pdf`
+        pdfFileName || `${title}.pdf`,
+        activeFormat
       );
       if (!result.ok) {
         setErrorMessage(result.error || 'تعذّر حفظ ملف PDF.');
@@ -89,13 +103,47 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
       if (!result.cancelled) {
         setSuccessMessage(
-          isElectron
+          isElectron && !isThermal
             ? 'تم إنشاء ملف PDF النصي بنجاح وحفظه على جهازك.'
-            : 'اختر «حفظ بتنسيق PDF» من نافذة الطباعة لحفظ المستند بجودة عالية.'
+            : isThermal
+              ? 'تم تحميل الإيصال الحراري (80mm) بصيغة PDF بنجاح.'
+              : 'تم تحميل ملف الفاتورة بصيغة PDF بنجاح — جاهز للطباعة أو الإرسال للعميل.'
         );
       }
     } catch {
       setErrorMessage('حدث خطأ غير متوقع أثناء توليد ملف PDF.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSharePdf = async () => {
+    if (busyAction) return;
+    setBusyAction('share');
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const result = await shareStandalonePdf(
+        htmlDocument,
+        title,
+        pdfFileName || `${title}.pdf`,
+        shareText,
+        activeFormat
+      );
+      if (!result.ok) {
+        setErrorMessage(result.error || 'تعذّر تجهيز ملف PDF للمشاركة.');
+        return;
+      }
+      if (!result.cancelled) {
+        setSuccessMessage(
+          result.shared
+            ? 'تم فتح نافذة مشاركة ملف PDF بنجاح.'
+            : 'تم تحميل ملف PDF على جهازك — يمكنك الآن إرفاقه وإرساله مباشرة للعميل عبر واتساب.'
+        );
+      }
+    } catch {
+      setErrorMessage('حدث خطأ غير متوقع أثناء مشاركة ملف PDF.');
     } finally {
       setBusyAction(null);
     }
@@ -113,24 +161,68 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-white truncate">{title}</h2>
           <p className="text-[11px] text-slate-400">
-            معاينة المستند المستقل A4 — مطابق تماماً للنسخة المطبوعة وملف PDF
+            {isThermal
+              ? 'معاينة إيصال حراري 80mm — مناسب لطابعات الكاشير الحرارية'
+              : 'معاينة المستند المستقل A4 — مطابق تماماً للنسخة المطبوعة وملف PDF'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onFormatChange && (
+            <div className="flex items-center bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => onFormatChange('a4')}
+                disabled={busyAction !== null}
+                className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  !isThermal ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                A4
+              </button>
+              <button
+                type="button"
+                onClick={() => onFormatChange('thermal80')}
+                disabled={busyAction !== null}
+                className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  isThermal ? 'bg-orange-500 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                إيصال 80mm
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleSavePdf}
             disabled={busyAction !== null}
-            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 border border-slate-600 px-4 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white px-4 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {busyAction === 'pdf' ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <FileDown className="w-4 h-4" />
             )}
-            <span>حفظ PDF</span>
+            <span>تحميل PDF</span>
           </button>
+
+          {!isElectron && (
+            <button
+              type="button"
+              onClick={handleSharePdf}
+              disabled={busyAction !== null}
+              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 border border-slate-600 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="مشاركة ملف PDF مباشرة أو تنزيله لإرساله للعميل"
+            >
+              {busyAction === 'share' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Share2 className="w-4 h-4 text-emerald-400" />
+              )}
+              <span>مشاركة / إرسال</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -176,13 +268,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         </div>
       )}
 
-      {/* Isolated A4 Paper Preview */}
+      {/* Isolated Paper Preview */}
       <div className="flex-1 overflow-y-auto bg-slate-900/95 p-4 sm:p-8 max-w-5xl w-full mx-auto border-x border-b border-slate-700 rounded-b-2xl">
         <div
           className="mx-auto bg-white shadow-2xl overflow-hidden"
           style={{
             width: '100%',
-            maxWidth: '210mm',
+            maxWidth: isThermal ? '80mm' : '210mm',
           }}
         >
           <iframe
@@ -191,8 +283,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             sandbox=""
             className="w-full bg-white border-0 block"
             style={{
-              height: '297mm',
-              minHeight: '720px',
+              height: isThermal ? '620px' : '297mm',
+              minHeight: isThermal ? '420px' : '720px',
             }}
           />
         </div>

@@ -2,12 +2,23 @@ import React, { useState } from 'react';
 import { 
   Wrench, Plus, Search, Filter, CheckCircle2, Clock, AlertCircle, 
   ChevronLeft, Printer, ArrowRight, UserCheck, Shield, FileText, 
-  Car, Trash2, Edit, Save, PlusCircle, Receipt, Bell, Sparkles, Lock
+  Car, Trash2, Edit, Save, PlusCircle, Receipt, Bell, Sparkles, Lock,
+  MessageCircle, Copy, X
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { WorkOrder, WorkOrderStatus, WorkOrderService, WorkOrderPart } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
 import { PrintableWorkOrder } from '../shared/PrintableWorkOrder';
+import { buildSafeWhatsAppUrl, buildWorkOrderWhatsAppMessage } from '../../utils/whatsapp';
+import {
+  INSPECTION_STATUS_LABELS,
+  InspectionCheckStatus,
+  QUICK_INSPECTION_ITEMS,
+  SERVICE_PACKAGES,
+  ServicePackagePreset,
+  matchPackageParts,
+  mergeInspectionChecklistIntoNotes,
+} from '../../utils/servicePackages';
 
 interface WorkOrdersViewProps {
   selectedWorkOrderId: string | null;
@@ -23,7 +34,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   onOpenInvoiceModal
 }) => {
   const { 
-    workOrders, deleteWorkOrder, updateWorkOrderStatus, addServiceToWorkOrder, 
+    workOrders, customers, deleteWorkOrder, updateWorkOrder, updateWorkOrderStatus, addServiceToWorkOrder, 
     removeServiceFromWorkOrder, addPartToWorkOrder, removePartFromWorkOrder,
     convertWorkOrderToInvoice, parts, invoices, settings, currentRole, users 
   } = useWorkshop();
@@ -102,11 +113,21 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   const [showAddServiceForm, setShowAddServiceForm] = useState(false);
   const [newServiceName, setNewServiceName] = useState('');
   const [newServiceCost, setNewServiceCost] = useState('');
-  const [newServiceTech, setNewServiceTech] = useState('محمد إبراهيم');
+  const [newServiceTech, setNewServiceTech] = useState(() => (users && users.length > 0 ? users[0].name : 'مهندس الورشة (المالك)'));
 
   const [showAddPartForm, setShowAddPartForm] = useState(false);
   const [selectedPartId, setSelectedPartId] = useState('');
   const [partQty, setPartQty] = useState(1);
+
+  // Inline Edit Basic Details state inside detail view
+  const [isEditingDetails, setIsEditingDetails] = useState(false);
+  const [editIssues, setEditIssues] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editMileage, setEditMileage] = useState<number>(0);
+  const [editTechId, setEditTechId] = useState('');
+  const [editTechName, setEditTechName] = useState('');
+  const [editEstDate, setEditEstDate] = useState('');
+  const [editQuickChecks, setEditQuickChecks] = useState<Record<string, InspectionCheckStatus>>({});
 
   // Filtered List
   const filteredOrders = workOrders.filter(wo => {
@@ -120,6 +141,90 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   });
 
   const selectedOrder = workOrders.find(w => w.id === selectedWorkOrderId) || null;
+  const getCustomerPhone = (wo: WorkOrder) => {
+    const byId = customers.find(c => c.id === wo.customerId);
+    if (byId?.phone) return byId.phone;
+    const byName = customers.find(c => c.name === wo.customerName);
+    return byName?.phone || '';
+  };
+
+  const handleStartEditDetails = (wo: WorkOrder) => {
+    setEditIssues(wo.reportedIssues || '');
+    setEditNotes(wo.inspectionNotes || '');
+    setEditMileage(wo.currentMileage || 0);
+    setEditTechId(wo.technicianId || '');
+    setEditTechName(wo.technicianName || '');
+    setEditEstDate(wo.estimatedCompletionDate || '');
+    setEditQuickChecks({});
+    setIsEditingDetails(true);
+  };
+
+  const handleToggleEditQuickCheck = (item: string, nextStatus: InspectionCheckStatus) => {
+    setEditQuickChecks((prev) => {
+      const updated = { ...prev };
+      if (updated[item] === nextStatus) {
+        delete updated[item];
+      } else {
+        updated[item] = nextStatus;
+      }
+      setEditNotes((curr) => mergeInspectionChecklistIntoNotes(curr, updated));
+      return updated;
+    });
+  };
+
+  const handleApplyPackageToOrder = (wo: WorkOrder, pkg: ServicePackagePreset) => {
+    const existingServiceNames = new Set(wo.services.map((s) => s.serviceName));
+    let addedServicesCount = 0;
+    pkg.services.forEach((s, idx) => {
+      if (!existingServiceNames.has(s.serviceName)) {
+        addServiceToWorkOrder(wo.id, {
+          serviceId: `srv-${Date.now()}-${idx}`,
+          serviceName: s.serviceName,
+          cost: s.cost,
+          technicianId: wo.technicianId || 'usr-owner',
+          technicianName: wo.technicianName || 'مهندس الورشة (المالك)',
+          status: 'in_progress',
+        });
+        addedServicesCount += 1;
+      }
+    });
+
+    const existingPartIds = new Set(wo.parts.map((p) => p.partId));
+    const matched = matchPackageParts(pkg, parts).filter((p) => !existingPartIds.has(p.id));
+    matched.forEach((p) => {
+      addPartToWorkOrder(wo.id, p.id, 1);
+    });
+
+    showToast(
+      `تم تطبيق باقة "${pkg.label}" (${addedServicesCount} خدمة، ${matched.length} قطعة متوفرة).`,
+    );
+  };
+
+  const handleSaveEditDetails = (wo: WorkOrder) => {
+    if (!editIssues.trim()) return;
+    const updates: Partial<WorkOrder> = {
+      reportedIssues: editIssues.trim(),
+      inspectionNotes: editNotes.trim(),
+    };
+    if (currentRole !== 'technician') {
+      updates.currentMileage = Number(editMileage) || 0;
+      updates.technicianId = editTechId || wo.technicianId;
+      updates.technicianName = editTechName || wo.technicianName;
+      updates.estimatedCompletionDate = editEstDate || undefined;
+    }
+    updateWorkOrder(wo.id, updates);
+    setIsEditingDetails(false);
+    showToast('تم حفظ تعديلات كارت الصيانة بنجاح.');
+  };
+
+  const handleCopyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(label);
+    } catch {
+      showToast('تعذر النسخ التلقائي — يمكنك استخدام زر واتساب مباشرة.');
+    }
+  };
 
   // Check if work order has a fully paid invoice (Lock State)
   const associatedInvoice = selectedOrder 
@@ -152,6 +257,9 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   // If a specific work order is selected, render the Detail View (Image #4)
   if (selectedOrder) {
     const currentStep = getStepIndex(selectedOrder.status);
+    const woPhone = getCustomerPhone(selectedOrder);
+    const woWaMessage = buildWorkOrderWhatsAppMessage(selectedOrder, settings);
+    const woWaUrl = buildSafeWhatsAppUrl(woPhone, woWaMessage);
 
     return (
       <div className="space-y-6 pb-16">
@@ -323,17 +431,159 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
           </div>
         </div>
 
-        {/* Inspection Notes & Reported Complaint */}
+        {/* Inspection Notes & Reported Complaint (Inline Editable) */}
         <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-3">
-          <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-400" /> شكوى العميل وملاحظات الفحص الفني
-          </h3>
-          <div className="bg-slate-900/90 p-4 rounded-2xl border border-slate-800 text-xs text-slate-300 space-y-2">
-            <p><span className="font-bold text-orange-400">الأعطال المُبلّغ عنها:</span> {selectedOrder.reportedIssues}</p>
-            {selectedOrder.inspectionNotes && (
-              <p><span className="font-bold text-emerald-400">تقرير الفحص الفني:</span> {selectedOrder.inspectionNotes}</p>
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400" /> شكوى العميل وملاحظات الفحص والبيانات الأساسية
+            </h3>
+            {!isOrderLocked && !isEditingDetails && (
+              <button
+                type="button"
+                onClick={() => handleStartEditDetails(selectedOrder)}
+                className="flex items-center gap-1.5 text-[11px] font-bold text-orange-400 hover:text-orange-300 bg-orange-500/10 border border-orange-500/30 px-3 py-1 rounded-xl cursor-pointer"
+              >
+                <Edit className="w-3.5 h-3.5" /> تعديل سريع
+              </button>
             )}
           </div>
+
+          {isEditingDetails && !isOrderLocked ? (
+            <div className="bg-slate-900/90 p-4 rounded-2xl border border-orange-500/30 space-y-3 text-xs">
+              {currentRole !== 'technician' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">قراءة العداد (كم)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={editMileage}
+                      onChange={e => setEditMileage(parseInt(e.target.value) || 0)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">الفني المسؤول</label>
+                    <select
+                      value={editTechId}
+                      onChange={e => {
+                        const found = users.find(u => u.id === e.target.value);
+                        setEditTechId(e.target.value);
+                        setEditTechName(found?.name || editTechName);
+                      }}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                    >
+                      {users.map(u => (
+                        <option key={u.id} value={u.id}>{u.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">موعد التسليم المتوقع</label>
+                    <input
+                      type="date"
+                      value={editEstDate}
+                      onChange={e => setEditEstDate(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label className="block text-slate-400 font-bold mb-1">الأعطال المُبلّغ عنها *</label>
+                <textarea
+                  value={editIssues}
+                  onChange={e => setEditIssues(e.target.value)}
+                  rows={2}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 font-bold mb-1.5">قائمة الفحص السريع للسيارة</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
+                  {QUICK_INSPECTION_ITEMS.map((item) => {
+                    const val = editQuickChecks[item];
+                    return (
+                      <div
+                        key={item}
+                        className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5"
+                      >
+                        <span className="font-bold text-slate-200 text-[11px]">{item}</span>
+                        <div className="flex items-center gap-1">
+                          {(['ok', 'attention', 'replace'] as InspectionCheckStatus[]).map((st) => {
+                            const active = val === st;
+                            const activeCls =
+                              st === 'ok'
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                : st === 'attention'
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                  : 'bg-red-500/20 text-red-300 border-red-500/40';
+                            return (
+                              <button
+                                key={st}
+                                type="button"
+                                onClick={() => handleToggleEditQuickCheck(item, st)}
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                                  active
+                                    ? activeCls
+                                    : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                }`}
+                              >
+                                {st === 'ok'
+                                  ? INSPECTION_STATUS_LABELS.ok
+                                  : st === 'attention'
+                                    ? 'متابعة'
+                                    : 'تغيير'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <label className="block text-slate-400 font-bold mb-1">تقرير الفحص الفني</label>
+                <textarea
+                  value={editNotes}
+                  onChange={e => setEditNotes(e.target.value)}
+                  rows={3}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-white"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingDetails(false)}
+                  className="flex items-center gap-1 px-3 py-1.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> إلغاء
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveEditDetails(selectedOrder)}
+                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-1.5 rounded-xl cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" /> حفظ التعديلات
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-slate-900/90 p-4 rounded-2xl border border-slate-800 text-xs text-slate-300 space-y-2">
+              <p><span className="font-bold text-orange-400">الأعطال المُبلّغ عنها:</span> {selectedOrder.reportedIssues}</p>
+              {selectedOrder.inspectionNotes && (
+                <p><span className="font-bold text-emerald-400">تقرير الفحص الفني:</span> {selectedOrder.inspectionNotes}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-slate-400 border-t border-slate-800/80">
+                <span>الفني: <strong className="text-slate-200">{selectedOrder.technicianName}</strong></span>
+                {selectedOrder.estimatedCompletionDate && (
+                  <span>التسليم المتوقع: <strong className="text-slate-200">{selectedOrder.estimatedCompletionDate}</strong></span>
+                )}
+                {woPhone && (
+                  <span>هاتف العميل: <strong className="text-slate-200" dir="ltr">{woPhone}</strong></span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Services & Labor Table */}
@@ -355,6 +605,24 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
               </button>
             )}
           </div>
+
+          {!isOrderLocked && (
+            <div className="flex flex-wrap items-center gap-2 bg-slate-900/60 px-3 py-2 rounded-2xl border border-slate-800 text-[11px]">
+              <span className="font-bold text-slate-400 flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-orange-400" /> باقات جاهزة:
+              </span>
+              {SERVICE_PACKAGES.map((pkg) => (
+                <button
+                  key={pkg.id}
+                  type="button"
+                  onClick={() => handleApplyPackageToOrder(selectedOrder, pkg)}
+                  className="px-2.5 py-1 rounded-xl bg-slate-950 hover:bg-orange-500/15 text-slate-200 hover:text-orange-300 border border-slate-700 hover:border-orange-500/40 font-bold transition-colors cursor-pointer"
+                >
+                  + {pkg.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Form to Add New Service */}
           {showAddServiceForm && !isOrderLocked && (
@@ -614,7 +882,27 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
               <span>تحويل إلى فاتورة وتسليم</span>
             </button>
 
-            <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <a
+                href={woWaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold px-4 py-2.5 rounded-2xl cursor-pointer transition-all"
+                title={woPhone ? `إرسال عبر واتساب إلى ${woPhone}` : 'فتح واتساب مع الرسالة جاهزة'}
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>واتساب العميل</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => handleCopyText(woWaMessage, 'تم نسخ رسالة حالة السيارة بنجاح.')}
+                className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-2xl cursor-pointer"
+                title="نسخ رسالة الحالة"
+              >
+                <Copy className="w-4 h-4" />
+              </button>
+
               <button
                 onClick={handlePrintWorkOrder}
                 className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold px-4 py-2.5 rounded-2xl cursor-pointer transition-all active:scale-95"
@@ -651,6 +939,14 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
           confirmText={confirmConfig.confirmText}
           cancelText={confirmConfig.cancelText}
           variant={confirmConfig.variant}
+        />
+
+        {/* Print Preview Modal in Detail View (fixes broken print button) */}
+        <PrintableWorkOrder
+          workOrder={selectedOrder}
+          isOpen={showPrintPreview}
+          onClose={() => setShowPrintPreview(false)}
+          onConfirmPrint={handleConfirmPrint}
         />
 
       </div>
@@ -812,7 +1108,20 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs">
-              <span className="text-slate-500 text-[11px]">{wo.checkInDate.substring(0, 10)}</span>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-500 text-[11px]">{wo.checkInDate.substring(0, 10)}</span>
+                <a
+                  href={buildSafeWhatsAppUrl(getCustomerPhone(wo), buildWorkOrderWhatsAppMessage(wo, settings))}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  title="إرسال حالة السيارة عبر واتساب"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold transition-colors"
+                >
+                  <MessageCircle className="w-3 h-3" />
+                  <span>واتساب</span>
+                </a>
+              </div>
               <div className="text-left font-extrabold text-emerald-400">
                 {wo.finalCost.toLocaleString('ar-EG')} {settings.currency}
               </div>

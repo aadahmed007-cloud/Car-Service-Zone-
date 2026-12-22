@@ -306,6 +306,47 @@ export const cashBoxes = pgTable(
   (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
 );
 
+export const cashBoxTransfers = pgTable(
+  'cash_box_transfers',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    id: text('id').notNull(),
+    fromCashBox: text('from_cash_box').notNull(),
+    toCashBox: text('to_cash_box').notNull(),
+    amount: doublePrecision('amount').notNull(),
+    transferDate: text('transfer_date').notNull(),
+    notes: text('notes'),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+);
+
+export const shiftClosures = pgTable(
+  'shift_closures',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    id: text('id').notNull(),
+    cashBox: text('cash_box').notNull(),
+    shiftDate: text('shift_date').notNull(),
+    expectedBalance: doublePrecision('expected_balance').notNull(),
+    countedBalance: doublePrecision('counted_balance').notNull(),
+    difference: doublePrecision('difference').notNull(),
+    cashCollected: doublePrecision('cash_collected').notNull().default(0),
+    cardCollected: doublePrecision('card_collected').notNull().default(0),
+    transferCollected: doublePrecision('transfer_collected').notNull().default(0),
+    expensesTotal: doublePrecision('expenses_total').notNull().default(0),
+    notes: text('notes'),
+    closedBy: text('closed_by').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+);
+
 export const notifications = pgTable(
   'notifications',
   {

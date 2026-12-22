@@ -1,7 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Wrench, Search, Bell, Moon, Sun, Shield,
-  AlertTriangle, FileText, UserPlus, Truck, LogOut
+  Wrench,
+  Search,
+  Bell,
+  Moon,
+  Sun,
+  Shield,
+  AlertTriangle,
+  FileText,
+  UserPlus,
+  Truck,
+  LogOut,
+  Receipt,
+  Car,
+  Users,
+  X,
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { UserRole } from '../../types';
@@ -10,6 +23,8 @@ import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 interface NavbarProps {
   onOpenNewWorkOrder: () => void;
   onSelectWorkOrder: (id: string) => void;
+  onSelectInvoice?: (id: string) => void;
+  onSelectCustomer?: (id: string) => void;
   onOpenNewCustomer?: () => void;
   onOpenNewSupplier?: () => void;
   setActiveTab?: (tab: string) => void;
@@ -18,20 +33,36 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenNewWorkOrder,
   onSelectWorkOrder,
+  onSelectInvoice,
+  onSelectCustomer,
   onOpenNewCustomer,
   onOpenNewSupplier,
-  setActiveTab
+  setActiveTab,
 }) => {
   const {
-    currentRole, activeUserName, themeMode, toggleTheme, signOutUser,
-    settings, notifications, markAllNotificationsRead, workOrders, vehicles, customers
+    currentRole,
+    activeUserName,
+    themeMode,
+    toggleTheme,
+    signOutUser,
+    settings,
+    notifications,
+    markAllNotificationsRead,
+    workOrders,
+    invoices,
+    vehicles,
+    customers,
   } = useWorkshop();
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearchResults, setShowSearchResults] = useState(false);
 
-  const unreadCount = notifications.filter(n => !n.isRead).length;
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const notificationsContainerRef = useRef<HTMLDivElement>(null);
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
   const safeLogoUrl = sanitizeLogoUrl(settings.logoUrl);
 
   const roleLabels: Record<UserRole, { label: string; bg: string; text: string }> = {
@@ -41,29 +72,106 @@ export const Navbar: React.FC<NavbarProps> = ({
     technician: { label: 'فني صيانة', bg: 'bg-purple-500/20', text: 'text-purple-400' },
   };
 
-  // Quick search results
-  const matchingWorkOrders = searchQuery.trim() ? workOrders.filter(w =>
-    w.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    w.customerName.includes(searchQuery) ||
-    w.plateNumber.includes(searchQuery) ||
-    w.vehicleName.includes(searchQuery)
-  ) : [];
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        setShowSearchResults(true);
+      } else if (e.key === 'Escape') {
+        setShowSearchResults(false);
+        setShowNotifications(false);
+      }
+    };
 
-  const matchingVehicles = searchQuery.trim() ? vehicles.filter(v =>
-    v.plateNumber.includes(searchQuery) ||
-    v.make.includes(searchQuery) ||
-    v.model.includes(searchQuery)
-  ) : [];
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (searchContainerRef.current && !searchContainerRef.current.contains(target)) {
+        setShowSearchResults(false);
+      }
+      if (notificationsContainerRef.current && !notificationsContainerRef.current.contains(target)) {
+        setShowNotifications(false);
+      }
+    };
 
-  const matchingCustomers = searchQuery.trim() ? customers.filter(c =>
-    c.name.includes(searchQuery) ||
-    c.phone.includes(searchQuery)
-  ) : [];
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleMouseDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleMouseDown);
+    };
+  }, []);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchingWorkOrders = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return workOrders
+      .filter(
+        (w) =>
+          w.id.toLowerCase().includes(normalizedQuery) ||
+          w.customerName.toLowerCase().includes(normalizedQuery) ||
+          w.plateNumber.toLowerCase().includes(normalizedQuery) ||
+          w.vehicleName.toLowerCase().includes(normalizedQuery),
+      )
+      .slice(0, 6);
+  }, [workOrders, normalizedQuery]);
+
+  const matchingInvoices = useMemo(() => {
+    if (!normalizedQuery || currentRole === 'technician') return [];
+    return invoices
+      .filter(
+        (inv) =>
+          inv.id.toLowerCase().includes(normalizedQuery) ||
+          inv.customerName.toLowerCase().includes(normalizedQuery) ||
+          inv.plateNumber.toLowerCase().includes(normalizedQuery) ||
+          inv.vehicleName.toLowerCase().includes(normalizedQuery) ||
+          (inv.workOrderId || '').toLowerCase().includes(normalizedQuery),
+      )
+      .slice(0, 6);
+  }, [invoices, normalizedQuery, currentRole]);
+
+  const matchingVehicles = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return vehicles
+      .filter(
+        (v) =>
+          v.plateNumber.toLowerCase().includes(normalizedQuery) ||
+          v.make.toLowerCase().includes(normalizedQuery) ||
+          v.model.toLowerCase().includes(normalizedQuery) ||
+          (v.customerName || '').toLowerCase().includes(normalizedQuery) ||
+          (v.chassisNumber || '').toLowerCase().includes(normalizedQuery),
+      )
+      .slice(0, 6);
+  }, [vehicles, normalizedQuery]);
+
+  const matchingCustomers = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(normalizedQuery) ||
+          (c.phone || '').toLowerCase().includes(normalizedQuery) ||
+          (c.email || '').toLowerCase().includes(normalizedQuery),
+      )
+      .slice(0, 6);
+  }, [customers, normalizedQuery]);
+
+  const hasAnySearchResults =
+    matchingWorkOrders.length > 0 ||
+    matchingInvoices.length > 0 ||
+    matchingVehicles.length > 0 ||
+    matchingCustomers.length > 0;
+
+  const clearAndCloseSearch = () => {
+    setShowSearchResults(false);
+    setSearchQuery('');
+  };
 
   return (
     <header className="sticky top-0 z-40 bg-[#0F172A]/90 backdrop-blur-md border-b border-slate-800 text-slate-100 no-print">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-
         {/* Right Section: Workshop Brand Logo */}
         <button
           type="button"
@@ -95,10 +203,11 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
 
         {/* Center: Global Search Bar */}
-        <div className="flex-1 max-w-md relative">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+        <div ref={searchContainerRef} className="flex-1 max-w-md relative">
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => {
@@ -106,37 +215,121 @@ export const Navbar: React.FC<NavbarProps> = ({
                 setShowSearchResults(true);
               }}
               onFocus={() => setShowSearchResults(true)}
-              placeholder="ابحث برقم اللوحة / اسم العميل / الهاتف / رقم الكارت..."
-              className="w-full bg-slate-900/80 border border-slate-800 focus:border-orange-500/50 rounded-xl pr-10 pl-4 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-all"
+              placeholder="بحث شامل: اللوحة، العميل، الفاتورة، أو رقم الكارت..."
+              className="w-full bg-slate-900/80 border border-slate-800 focus:border-orange-500/50 rounded-xl pr-10 pl-16 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-all"
             />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={clearAndCloseSearch}
+                title="مسح البحث"
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <kbd className="hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-slate-800 border border-slate-700 rounded absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                Ctrl+K
+              </kbd>
+            )}
           </div>
 
           {/* Search Results Popover */}
-          {showSearchResults && searchQuery.trim().length > 0 && (
-            <div className="absolute top-full mt-2 w-full bg-[#0F172A] border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden z-50 divide-y divide-slate-800 max-h-80 overflow-y-auto">
-              {matchingWorkOrders.length === 0 && matchingVehicles.length === 0 && matchingCustomers.length === 0 ? (
-                <div className="p-4 text-center text-xs text-slate-400">لا توجد نتائج مطابقة لـ "{searchQuery}"</div>
+          {showSearchResults && normalizedQuery.length > 0 && (
+            <div className="absolute top-full mt-2 w-full bg-[#0F172A] border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden z-50 divide-y divide-slate-800 max-h-96 overflow-y-auto">
+              {!hasAnySearchResults ? (
+                <div className="p-4 text-center text-xs text-slate-400">
+                  لا توجد نتائج مطابقة لـ "{searchQuery.trim()}"
+                </div>
               ) : (
                 <>
                   {matchingWorkOrders.length > 0 && (
                     <div className="p-2">
-                      <div className="text-[11px] font-bold text-orange-400 px-2 mb-1">أوامر الشغل ({matchingWorkOrders.length})</div>
-                      {matchingWorkOrders.map(wo => (
+                      <div className="text-[11px] font-bold text-orange-400 px-2 mb-1 flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5" /> أوامر الشغل ({matchingWorkOrders.length})
+                      </div>
+                      {matchingWorkOrders.map((wo) => (
                         <button
                           key={wo.id}
+                          type="button"
                           onClick={() => {
                             onSelectWorkOrder(wo.id);
-                            if (setActiveTab) setActiveTab('workorders');
-                            setShowSearchResults(false);
-                            setSearchQuery('');
+                            setActiveTab?.('workorders');
+                            clearAndCloseSearch();
                           }}
-                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between text-xs transition-colors"
+                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
                         >
-                          <div>
-                            <span className="font-bold text-slate-200 ml-2">{wo.id}</span>
-                            <span className="text-slate-400">{wo.vehicleName} ({wo.plateNumber})</span>
+                          <div className="truncate">
+                            <span className="font-mono font-bold text-slate-200 ml-2">{wo.id}</span>
+                            <span className="text-slate-400">
+                              {wo.vehicleName} · <span className="font-mono text-orange-300">{wo.plateNumber}</span>
+                            </span>
                           </div>
-                          <span className="text-[10px] text-orange-400 font-medium">{wo.customerName}</span>
+                          <span className="text-[11px] text-orange-400 font-bold shrink-0">{wo.customerName}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {matchingInvoices.length > 0 && (
+                    <div className="p-2">
+                      <div className="text-[11px] font-bold text-emerald-400 px-2 mb-1 flex items-center gap-1.5">
+                        <Receipt className="w-3.5 h-3.5" /> الفواتير ({matchingInvoices.length})
+                      </div>
+                      {matchingInvoices.map((inv) => (
+                        <button
+                          key={inv.id}
+                          type="button"
+                          onClick={() => {
+                            if (onSelectInvoice) {
+                              onSelectInvoice(inv.id);
+                            } else {
+                              setActiveTab?.('invoices');
+                            }
+                            clearAndCloseSearch();
+                          }}
+                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+                        >
+                          <div className="truncate">
+                            <span className="font-mono font-bold text-slate-200 ml-2">{inv.id}</span>
+                            <span className="text-slate-400">
+                              {inv.customerName} · <span className="font-mono">{inv.plateNumber}</span>
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-extrabold text-emerald-400 tabular-nums shrink-0">
+                            {inv.totalAmount.toLocaleString('ar-EG')} {settings.currency}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {matchingVehicles.length > 0 && (
+                    <div className="p-2">
+                      <div className="text-[11px] font-bold text-amber-400 px-2 mb-1 flex items-center gap-1.5">
+                        <Car className="w-3.5 h-3.5" /> السيارات واللوحات ({matchingVehicles.length})
+                      </div>
+                      {matchingVehicles.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => {
+                            if (onSelectCustomer && v.customerId) {
+                              onSelectCustomer(v.customerId);
+                            } else {
+                              setActiveTab?.('customers');
+                            }
+                            clearAndCloseSearch();
+                          }}
+                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+                        >
+                          <div className="truncate">
+                            <span className="font-mono font-bold text-amber-300 ml-2">{v.plateNumber}</span>
+                            <span className="text-slate-300">
+                              {v.make} {v.model} ({v.year})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-400 shrink-0">{v.customerName}</span>
                         </button>
                       ))}
                     </div>
@@ -144,19 +337,27 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                   {matchingCustomers.length > 0 && (
                     <div className="p-2">
-                      <div className="text-[11px] font-bold text-blue-400 px-2 mb-1">العملاء ({matchingCustomers.length})</div>
-                      {matchingCustomers.map(c => (
+                      <div className="text-[11px] font-bold text-blue-400 px-2 mb-1 flex items-center gap-1.5">
+                        <Users className="w-3.5 h-3.5" /> العملاء ({matchingCustomers.length})
+                      </div>
+                      {matchingCustomers.map((c) => (
                         <button
                           key={c.id}
+                          type="button"
                           onClick={() => {
-                            if (setActiveTab) setActiveTab('customers');
-                            setShowSearchResults(false);
-                            setSearchQuery('');
+                            if (onSelectCustomer) {
+                              onSelectCustomer(c.id);
+                            } else {
+                              setActiveTab?.('customers');
+                            }
+                            clearAndCloseSearch();
                           }}
-                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between text-xs transition-colors"
+                          className="w-full text-right p-2 rounded-lg hover:bg-slate-800/80 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
                         >
                           <span className="font-bold text-slate-200">{c.name}</span>
-                          <span className="text-slate-400 text-[11px]">{c.phone}</span>
+                          <span className="text-slate-400 text-[11px] font-mono" dir="ltr">
+                            {c.phone}
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -169,9 +370,9 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Left Section: Role Selector, Notifications, Theme & User */}
         <div className="flex items-center gap-2">
-
           {onOpenNewCustomer && (
             <button
+              type="button"
               onClick={onOpenNewCustomer}
               className="flex items-center justify-center w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700/60 transition-all cursor-pointer"
               title="إضافة عميل جديد"
@@ -182,6 +383,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {onOpenNewSupplier && (
             <button
+              type="button"
               onClick={onOpenNewSupplier}
               className="flex items-center justify-center w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700/60 transition-all cursor-pointer"
               title="إضافة مورد جديد"
@@ -192,8 +394,9 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Quick Add Work Order Button */}
           <button
+            type="button"
             onClick={onOpenNewWorkOrder}
-            className="hidden sm:flex items-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl shadow-lg shadow-orange-500/20 active:scale-95 transition-all cursor-pointer"
+            className="hidden sm:flex items-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl shadow-lg shadow-orange-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
           >
             <span>+ كارت صيانة جديد</span>
           </button>
@@ -210,6 +413,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Theme Mode Toggle */}
           <button
+            type="button"
             onClick={toggleTheme}
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 transition-colors cursor-pointer"
             title={themeMode === 'dark' ? 'التحول للوضع المضيء' : 'التحول للوضع المظلم'}
@@ -218,8 +422,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Notifications Dropdown */}
-          <div className="relative">
+          <div ref={notificationsContainerRef} className="relative">
             <button
+              type="button"
               onClick={() => {
                 setShowNotifications(!showNotifications);
                 if (!showNotifications) markAllNotificationsRead();
@@ -228,7 +433,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-orange-500 text-[10px] font-extrabold text-white flex items-center justify-center animate-pulse">
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-orange-500 text-[10px] font-extrabold text-white flex items-center justify-center">
                   {unreadCount}
                 </span>
               )}
@@ -240,25 +445,33 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Bell className="w-3.5 h-3.5 text-orange-400" /> الإشعارات والتنبيهات
                   </h4>
-                  <button onClick={markAllNotificationsRead} className="text-[10px] text-orange-400 hover:underline">
-                    تحديد الكل كتقروء
+                  <button
+                    type="button"
+                    onClick={markAllNotificationsRead}
+                    className="text-[10px] text-orange-400 hover:underline cursor-pointer"
+                  >
+                    تحديد الكل كمقروء
                   </button>
                 </div>
                 <div className="space-y-2 max-h-64 overflow-y-auto">
-                  {notifications.map(n => (
-                    <div key={n.id} className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-right text-xs">
-                      <div className="font-bold text-slate-200 flex items-center justify-between mb-0.5">
-                        <span className="flex items-center gap-1">
-                          {n.type === 'stock' && <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
-                          {n.type === 'workorder' && <Wrench className="w-3.5 h-3.5 text-orange-400" />}
-                          {n.type === 'invoice' && <FileText className="w-3.5 h-3.5 text-emerald-400" />}
-                          {n.title}
-                        </span>
-                        <span className="text-[10px] text-slate-500">{n.date}</span>
+                  {notifications.length === 0 ? (
+                    <div className="text-center text-[11px] text-slate-500 py-4">لا توجد إشعارات حالياً</div>
+                  ) : (
+                    notifications.map((n) => (
+                      <div key={n.id} className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-right text-xs">
+                        <div className="font-bold text-slate-200 flex items-center justify-between mb-0.5">
+                          <span className="flex items-center gap-1">
+                            {n.type === 'stock' && <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
+                            {n.type === 'workorder' && <Wrench className="w-3.5 h-3.5 text-orange-400" />}
+                            {n.type === 'invoice' && <FileText className="w-3.5 h-3.5 text-emerald-400" />}
+                            {n.title}
+                          </span>
+                          <span className="text-[10px] text-slate-500">{n.date}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400">{n.message}</p>
                       </div>
-                      <p className="text-[11px] text-slate-400">{n.message}</p>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
             )}
@@ -284,9 +497,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <LogOut className="w-4 h-4" />
             </button>
           </div>
-
         </div>
-
       </div>
     </header>
   );

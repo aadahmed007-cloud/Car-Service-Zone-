@@ -1,7 +1,7 @@
 import React from 'react';
 import { 
-  TrendingUp, Wrench, AlertTriangle, CheckCircle2, Plus, 
-  Wallet, PackagePlus, ArrowUpRight, Clock, ChevronLeft, Car, Filter, Calendar,
+  TrendingUp, TrendingDown, Wrench, AlertTriangle, CheckCircle2, Plus, 
+  Wallet, PackagePlus, ArrowUpRight, ArrowDownRight, Clock, ChevronLeft, Car, Filter, Calendar,
   X, ShoppingCart, Printer
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
@@ -193,6 +193,77 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ? pendingPartsNamesList.slice(0, 3).join(' • ') 
     : 'لا توجد طلبات معلقة';
 
+  // Detailed Monthly Net Profit & Monthly Expenses Metrics (Current Calendar Month vs Previous Month)
+  const monthlyFinance = React.useMemo(() => {
+    const now = new Date();
+    const toMonthKey = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const currentMonthKey = toMonthKey(now);
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const prevMonthKey = toMonthKey(prevMonthDate);
+
+    const monthLabel = new Intl.DateTimeFormat('ar-EG', {
+      month: 'long',
+      year: 'numeric',
+    }).format(now);
+
+    const curInvoices = invoices.filter((i) => (i.issueDate || '').startsWith(currentMonthKey));
+    const prevInvoices = invoices.filter((i) => (i.issueDate || '').startsWith(prevMonthKey));
+    const curExpenses = expenses.filter((e) => (e.expenseDate || '').startsWith(currentMonthKey));
+    const prevExpenses = expenses.filter((e) => (e.expenseDate || '').startsWith(prevMonthKey));
+
+    const revenue = curInvoices.reduce((s, i) => s + (i.paidAmount || 0), 0);
+    const pendingReceivables = curInvoices.reduce((s, i) => s + Math.max(0, i.remainingAmount || 0), 0);
+    const totalExp = curExpenses.reduce((s, e) => s + (e.amount || 0), 0);
+    const netProfit = revenue - totalExp;
+    const profitMargin = revenue > 0 ? Math.round((netProfit / revenue) * 100) : 0;
+
+    const prevRevenue = prevInvoices.reduce((s, i) => s + (i.paidAmount || 0), 0);
+    const prevExp = prevExpenses.reduce((s, e) => s + (e.amount || 0), 0);
+    const prevProfit = prevRevenue - prevExp;
+
+    const profitDiff = netProfit - prevProfit;
+    const expDiff = totalExp - prevExp;
+    const hasPrevActivity = prevInvoices.length > 0 || prevExpenses.length > 0;
+
+    const combinedFlow = revenue + totalExp;
+    const revenueBarPct = combinedFlow > 0 ? Math.round((revenue / combinedFlow) * 100) : 0;
+
+    const categoryMap: Record<string, { amount: number; count: number }> = {};
+    curExpenses.forEach((e) => {
+      const key = e.category || 'أخرى';
+      if (!categoryMap[key]) categoryMap[key] = { amount: 0, count: 0 };
+      categoryMap[key].amount += e.amount || 0;
+      categoryMap[key].count += 1;
+    });
+    const topCategories = Object.entries(categoryMap)
+      .map(([category, info]) => ({
+        category,
+        amount: info.amount,
+        count: info.count,
+        pct: totalExp > 0 ? Math.round((info.amount / totalExp) * 100) : 0,
+      }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 4);
+
+    return {
+      monthLabel,
+      revenue,
+      pendingReceivables,
+      paidInvoicesCount: curInvoices.filter((i) => i.status === 'paid').length,
+      invoiceCount: curInvoices.length,
+      totalExp,
+      expenseCount: curExpenses.length,
+      netProfit,
+      profitMargin,
+      profitDiff,
+      expDiff,
+      hasPrevActivity,
+      revenueBarPct,
+      topCategories,
+    };
+  }, [invoices, expenses]);
+
   const statusBadges: Record<string, { label: string; bg: string; text: string }> = {
     pending: { label: 'في الانتظار', bg: 'bg-amber-500/15 border-amber-500/30', text: 'text-amber-400' },
     in_progress: { label: 'قيد الإجراء', bg: 'bg-emerald-500/15 border-emerald-500/30', text: 'text-emerald-400' },
@@ -357,6 +428,233 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
+      </div>
+
+      {/* Detailed Monthly Net Profit & Monthly Expenses Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Card A: Detailed Monthly Net Profit */}
+        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-5 space-y-4 transition-all">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 mb-1">
+                <span className="text-xs font-bold text-slate-400">صافي الربح الشهري</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                  {monthlyFinance.monthLabel}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span
+                  className={`text-2xl sm:text-3xl font-extrabold ${
+                    monthlyFinance.netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'
+                  }`}
+                >
+                  {monthlyFinance.netProfit >= 0
+                    ? `+ ${monthlyFinance.netProfit.toLocaleString('ar-EG')}`
+                    : monthlyFinance.netProfit.toLocaleString('ar-EG')}
+                </span>
+                <span className="text-xs font-bold text-slate-400">{settings.currency}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-end gap-2">
+              <div
+                className={`w-10 h-10 rounded-2xl flex items-center justify-center border ${
+                  monthlyFinance.netProfit >= 0
+                    ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                    : 'bg-red-500/10 border-red-500/20 text-red-400'
+                }`}
+              >
+                {monthlyFinance.netProfit >= 0 ? (
+                  <TrendingUp className="w-5 h-5" />
+                ) : (
+                  <TrendingDown className="w-5 h-5" />
+                )}
+              </div>
+              <span
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                  monthlyFinance.netProfit >= 0
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-red-500/15 text-red-300 border-red-500/30'
+                }`}
+              >
+                هامش الربح: {monthlyFinance.profitMargin}%
+              </span>
+            </div>
+          </div>
+
+          {/* 3-Column Financial Breakdown */}
+          <div className="grid grid-cols-3 gap-2.5 text-xs">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block mb-1">الإيرادات المحصلة</span>
+              <span className="font-extrabold text-blue-400 block">
+                {monthlyFinance.revenue.toLocaleString('ar-EG')} {settings.currency}
+              </span>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">
+                {monthlyFinance.paidInvoicesCount} فاتورة مسددة
+              </span>
+            </div>
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block mb-1">المصروفات</span>
+              <span className="font-extrabold text-orange-400 block">
+                {monthlyFinance.totalExp.toLocaleString('ar-EG')} {settings.currency}
+              </span>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">
+                {monthlyFinance.expenseCount} حركة مصروف
+              </span>
+            </div>
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+              <span className="text-[10px] text-slate-400 font-bold block mb-1">معلّق للتحصيل</span>
+              <span className="font-extrabold text-amber-300 block">
+                {monthlyFinance.pendingReceivables.toLocaleString('ar-EG')} {settings.currency}
+              </span>
+              <span className="text-[10px] text-slate-500 mt-0.5 block">
+                من {monthlyFinance.invoiceCount} فاتورة
+              </span>
+            </div>
+          </div>
+
+          {/* Revenue vs Expense Ratio Bar */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-bold text-slate-400">
+              <span>نسبة الإيرادات للمصروفات</span>
+              <span className="text-slate-300">
+                {monthlyFinance.revenueBarPct}% إيرادات • {100 - monthlyFinance.revenueBarPct}% مصروفات
+              </span>
+            </div>
+            <div className="w-full h-2 bg-orange-500/30 rounded-full overflow-hidden flex">
+              <div
+                className="h-full bg-emerald-500 transition-all"
+                style={{ width: `${monthlyFinance.revenueBarPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] border-t border-slate-800/80 pt-3">
+            {monthlyFinance.hasPrevActivity ? (
+              <span
+                className={`font-bold flex items-center gap-1 ${
+                  monthlyFinance.profitDiff >= 0 ? 'text-emerald-400' : 'text-red-400'
+                }`}
+              >
+                {monthlyFinance.profitDiff >= 0 ? (
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ArrowDownRight className="w-3.5 h-3.5" />
+                )}
+                {monthlyFinance.profitDiff >= 0 ? 'أعلى' : 'أقل'} من الشهر السابق بـ{' '}
+                {Math.abs(monthlyFinance.profitDiff).toLocaleString('ar-EG')} {settings.currency}
+              </span>
+            ) : (
+              <span className="text-slate-500">لا توجد بيانات للشهر السابق للمقارنة</span>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('reports')}
+              className="text-orange-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+            >
+              التقرير التفصيلي <ChevronLeft className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Card B: Detailed Monthly Expenses */}
+        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-5 flex flex-col justify-between space-y-4 transition-all">
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-xs font-bold text-slate-400">إجمالي المصروفات الشهرية</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                    {monthlyFinance.expenseCount} عملية
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-2xl sm:text-3xl font-extrabold text-orange-400">
+                    {monthlyFinance.totalExp.toLocaleString('ar-EG')}
+                  </span>
+                  <span className="text-xs font-bold text-slate-400">{settings.currency}</span>
+                </div>
+              </div>
+
+              <div className="w-10 h-10 rounded-2xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-400 shrink-0">
+                <Wallet className="w-5 h-5" />
+              </div>
+            </div>
+
+            {/* Category Breakdown Bars */}
+            <div className="space-y-2.5 bg-slate-900/60 border border-slate-800 rounded-2xl p-3.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
+                <span>أعلى بنود المصروفات هذا الشهر</span>
+                <span className="text-slate-500">النسبة</span>
+              </div>
+              {monthlyFinance.topCategories.length === 0 ? (
+                <p className="text-[11px] text-slate-500 py-3 text-center">
+                  لم يتم تسجيل مصروفات في {monthlyFinance.monthLabel} بعد.
+                </p>
+              ) : (
+                monthlyFinance.topCategories.map((cat, idx) => {
+                  const barColors = ['bg-orange-500', 'bg-blue-500', 'bg-amber-400', 'bg-purple-500'];
+                  return (
+                    <div key={cat.category} className="space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-200">
+                          {cat.category}{' '}
+                          <span className="text-[10px] text-slate-500 font-normal">({cat.count})</span>
+                        </span>
+                        <span className="font-bold text-slate-300">
+                          {cat.amount.toLocaleString('ar-EG')} {settings.currency}{' '}
+                          <span className="text-[10px] text-slate-500">({cat.pct}%)</span>
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full ${barColors[idx % barColors.length]}`}
+                          style={{ width: `${Math.max(cat.pct, 4)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-t border-slate-800/80 pt-3">
+            {monthlyFinance.hasPrevActivity ? (
+              <span
+                className={`font-bold flex items-center gap-1 ${
+                  monthlyFinance.expDiff <= 0 ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {monthlyFinance.expDiff <= 0 ? (
+                  <ArrowDownRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                )}
+                {monthlyFinance.expDiff <= 0 ? 'أقل' : 'أعلى'} من الشهر السابق بـ{' '}
+                {Math.abs(monthlyFinance.expDiff).toLocaleString('ar-EG')} {settings.currency}
+              </span>
+            ) : (
+              <span className="text-slate-500">إجمالي مصروفات {monthlyFinance.monthLabel}</span>
+            )}
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={onOpenNewExpense}
+                className="text-emerald-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" /> تسجيل مصروف
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('expenses')}
+                className="text-orange-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+              >
+                سجل المصروفات <ChevronLeft className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Recharts Analytics Dashboard */}

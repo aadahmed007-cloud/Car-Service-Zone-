@@ -255,6 +255,25 @@ export const expenseCreateSchema = z
   })
   .strict();
 
+export const cashBoxTransferCreateSchema = z
+  .object({
+    fromCashBox: nonEmptyText(120),
+    toCashBox: nonEmptyText(120),
+    amount: z.number().finite().positive().max(100_000_000),
+    transferDate: safeDate.optional(),
+    notes: safeText(500).optional(),
+  })
+  .strict();
+
+export const shiftClosureCreateSchema = z
+  .object({
+    cashBox: nonEmptyText(120),
+    shiftDate: safeDate.optional(),
+    countedBalance: z.number().finite().min(0).max(100_000_000),
+    notes: safeText(500).optional(),
+  })
+  .strict();
+
 export const staffCreateSchema = z
   .object({
     name: nonEmptyText(120),
