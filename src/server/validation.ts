@@ -323,6 +323,14 @@ export const authOwnerSetupSchema = z
   })
   .strict();
 
+export const authOwnerResetSchema = z
+  .object({
+    username: usernameSchema,
+    newPassword: passwordSchema,
+    setupToken: z.string().trim().min(1, 'يرجى إدخال رمز الإعداد الأولي').max(256),
+  })
+  .strict();
+
 export const adminUserCreateSchema = z
   .object({
     username: usernameSchema,

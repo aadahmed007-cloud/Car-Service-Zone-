@@ -2287,6 +2287,24 @@ apiRouter.get('/admin/security-logs', requireRole('owner'), async (req: AuthRequ
   }
 });
 
+// TEMPORARY DIAGNOSTIC (owner-only): remove after confirming Cloud Run trust proxy hop count
+apiRouter.get('/admin/debug-proxy', requireRole('owner'), (req: AuthRequest, res) => {
+  const rawHeader = req.headers['x-forwarded-for'];
+  const headerString = Array.isArray(rawHeader) ? rawHeader.join(', ') : (rawHeader ?? '');
+  const parts = headerString
+    ? headerString.split(',').map((item) => item.trim()).filter(Boolean)
+    : [];
+  res.json({
+    xForwardedFor: rawHeader ?? null,
+    xForwardedForCount: parts.length,
+    xForwardedForParts: parts,
+    reqIp: req.ip ?? null,
+    reqIps: req.ips,
+    socketRemoteAddress: req.socket.remoteAddress ?? null,
+    trustProxy: req.app.get('trust proxy'),
+  });
+});
+
 // ---- NOTIFICATIONS ----
 apiRouter.post('/notifications/mark-all-read', async (req: AuthRequest, res) => {
   const user = req.authUser!;

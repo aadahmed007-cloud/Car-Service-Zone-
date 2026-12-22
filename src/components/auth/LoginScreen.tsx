@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
+  KeyRound,
   Lock,
   Moon,
   ShieldCheck,
@@ -31,18 +32,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
     setupProtected,
     signInWithUsername,
     setupOwnerAccount,
+    resetOwnerAccount,
   } = useWorkshop();
   const isDark = themeMode === 'dark';
 
   const [activeTab, setActiveTab] = useState<AuthTab>('signin');
   const [step, setStep] = useState<1 | 2>(1);
+  const [isRecoveryMode, setIsRecoveryMode] = useState(false);
 
   // Login state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // One-time owner setup state
+  // One-time owner setup / recovery state
   const [setupDisplayName, setSetupDisplayName] = useState('');
   const [setupUsername, setSetupUsername] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
@@ -131,12 +134,56 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
     setIsVerifiedPulse(true);
   };
 
+  const handleRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    const cleanUsername = setupUsername.trim();
+    if (!USERNAME_RE.test(cleanUsername)) {
+      setError('اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً (أحرف إنجليزية وأرقام والنقطة والشرطة فقط).');
+      return;
+    }
+    if (setupPassword.length < 8 || !/[A-Za-z]/.test(setupPassword) || !/\d/.test(setupPassword)) {
+      setError('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل وتحتوي على أحرف إنجليزية وأرقام.');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+    if (!setupToken.trim()) {
+      setError('يرجى إدخال رمز الإعداد السري (OWNER_SETUP_TOKEN).');
+      return;
+    }
+
+    setIsLoading(true);
+    const result = await resetOwnerAccount(cleanUsername, setupPassword, setupToken.trim());
+    setIsLoading(false);
+
+    if (!result.ok) {
+      setIsVerifiedPulse(false);
+      setError(result.error || 'تعذّر إعادة تعيين كلمة مرور المالك.');
+      return;
+    }
+
+    setIsVerifiedPulse(true);
+  };
+
+  const openRecoveryMode = () => {
+    setError(null);
+    setSetupUsername(username.trim());
+    setSetupPassword('');
+    setSetupConfirmPassword('');
+    setSetupToken('');
+    setIsRecoveryMode(true);
+  };
+
   const ringCircumference = 2 * Math.PI * 52;
   const ringOffset = isVerifiedPulse
     ? 0
     : isLoading
       ? ringCircumference * 0.28
-      : needsOwnerSetup
+      : needsOwnerSetup || isRecoveryMode
         ? ringCircumference * 0.42
         : activeTab === 'access'
           ? ringCircumference * 0.45
@@ -151,7 +198,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
     ? 0
     : isLoading
       ? btnCircumference * 0.3
-      : step === 2
+      : step === 2 || isRecoveryMode
         ? btnCircumference * 0.4
         : btnCircumference * 0.76;
 
@@ -189,7 +236,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
 
         {/* Main Soft Neumorphic Card */}
         <div className="neu-card rounded-[36px] px-7 py-8 sm:px-8 sm:py-9 transition-all duration-300">
-          {!needsOwnerSetup && (
+          {!needsOwnerSetup && !isRecoveryMode && (
             <div
               className="neu-well-sm rounded-full p-1.5 grid grid-cols-2 gap-1.5 mb-7"
               role="tablist"
@@ -270,7 +317,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
                   <Check className="w-8 h-8" style={{ color: 'var(--neu-accent)' }} />
                 ) : displayError ? (
                   <AlertCircle className="w-8 h-8 text-red-500" />
-                ) : needsOwnerSetup || activeTab === 'access' ? (
+                ) : needsOwnerSetup || isRecoveryMode || activeTab === 'access' ? (
                   <ShieldCheck className="w-8 h-8" style={{ color: 'var(--neu-text)' }} />
                 ) : (
                   <Fingerprint
@@ -466,6 +513,195 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
                 </div>
                 <span className="text-xs font-extrabold" style={{ color: 'var(--neu-text)' }}>
                   {isLoading ? 'جاري إنشاء الحساب...' : 'حفظ والدخول للورشة'}
+                </span>
+              </div>
+            </form>
+          ) : isRecoveryMode ? (
+            /* Owner Account Recovery protected by OWNER_SETUP_TOKEN */
+            <form onSubmit={handleRecoverySubmit} className="space-y-4">
+              <div className="text-center space-y-1.5 mb-4">
+                <h1 className="text-[20px] font-extrabold tracking-tight" style={{ color: 'var(--neu-text)' }}>
+                  استعادة حساب المالك
+                </h1>
+                <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--neu-muted)' }}>
+                  عيّن اسم المستخدم وكلمة المرور الجديدة باستخدام رمز الإعداد المحفوظ في إعدادات الخادم.
+                </p>
+              </div>
+
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <UserIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="recover-username" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    اسم المستخدم للمالك *
+                  </label>
+                  <input
+                    id="recover-username"
+                    type="text"
+                    dir="ltr"
+                    required
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={setupUsername}
+                    onChange={(e) => {
+                      setSetupUsername(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="ahmed_01"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="recover-password" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    كلمة المرور الجديدة (8 أحرف وأرقام+) *
+                  </label>
+                  <input
+                    id="recover-password"
+                    type={showPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={setupPassword}
+                    onChange={(e) => {
+                      setSetupPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="••••••••"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  className="p-1 cursor-pointer opacity-75 hover:opacity-100"
+                  style={{ color: 'var(--neu-muted)' }}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="recover-confirm" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    تأكيد كلمة المرور الجديدة *
+                  </label>
+                  <input
+                    id="recover-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={setupConfirmPassword}
+                    onChange={(e) => {
+                      setSetupConfirmPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="••••••••"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+              </div>
+
+              <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                <KeyRound className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                <div className="flex-1 min-w-0">
+                  <label htmlFor="recover-token" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                    رمز الإعداد السري *
+                  </label>
+                  <input
+                    id="recover-token"
+                    type="password"
+                    dir="ltr"
+                    required
+                    autoComplete="off"
+                    value={setupToken}
+                    onChange={(e) => {
+                      setSetupToken(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="OWNER_SETUP_TOKEN"
+                    className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                    style={{ color: 'var(--neu-text)' }}
+                  />
+                </div>
+              </div>
+
+              {displayError && (
+                <div
+                  role="alert"
+                  className="neu-well-sm rounded-2xl px-3.5 py-2.5 flex items-start gap-2.5 text-xs font-bold text-red-500"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{displayError}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col items-center gap-2.5 pt-2">
+                <div className="flex items-center justify-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRecoveryMode(false);
+                      setError(null);
+                    }}
+                    aria-label="العودة لتسجيل الدخول"
+                    className="neu-raised-sm w-10 h-10 rounded-full flex items-center justify-center cursor-pointer hover:opacity-90"
+                    style={{ color: 'var(--neu-muted)' }}
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+
+                  <div className="relative w-[68px] h-[68px] flex items-center justify-center">
+                    <svg
+                      className={`absolute inset-0 w-full h-full pointer-events-none ${
+                        isLoading ? 'neu-ring-spin' : ''
+                      }`}
+                      viewBox="0 0 68 68"
+                      style={{ transform: isLoading ? undefined : 'rotate(-90deg)' }}
+                      aria-hidden="true"
+                    >
+                      <circle cx="34" cy="34" r="30" fill="none" stroke="var(--neu-ring-track)" strokeWidth="2.5" />
+                      <circle
+                        cx="34"
+                        cy="34"
+                        r="30"
+                        fill="none"
+                        stroke="var(--neu-accent)"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeDasharray={btnCircumference}
+                        strokeDashoffset={btnOffset}
+                      />
+                    </svg>
+                    <button
+                      type="submit"
+                      disabled={isLoading}
+                      aria-label="تحديث كلمة مرور المالك والدخول"
+                      className="neu-btn-circle w-14 h-14 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-65"
+                      style={{ color: 'var(--neu-text)' }}
+                    >
+                      <Check className="w-5 h-5" style={{ color: 'var(--neu-accent)' }} />
+                    </button>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold" style={{ color: 'var(--neu-text)' }}>
+                  {isLoading ? 'جاري التحديث...' : 'تحديث كلمة المرور والدخول'}
                 </span>
               </div>
             </form>
@@ -710,6 +946,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
                           ? 'التالي'
                           : 'تسجيل الدخول'}
                   </span>
+
+                  {activeTab === 'signin' && (
+                    <button
+                      type="button"
+                      onClick={openRecoveryMode}
+                      className="text-[11px] font-bold underline-offset-4 hover:underline cursor-pointer opacity-80 hover:opacity-100 pt-1"
+                      style={{ color: 'var(--neu-muted)' }}
+                    >
+                      نسيت كلمة مرور المالك؟ استعادة برمز الإعداد
+                    </button>
+                  )}
                 </div>
               </form>
             </>

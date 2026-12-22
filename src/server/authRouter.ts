@@ -6,6 +6,7 @@ import { db } from '../db/index.ts';
 import {
   cashBoxes,
   staffMembers,
+  userSessions,
   users,
   workshopSettings,
   workspaces,
@@ -25,7 +26,7 @@ import {
 } from './passwordAuth.ts';
 import { PgRateLimitStore } from './pgRateLimitStore.ts';
 import { getClientIp, logSecurityEvent, sanitizeHttpError } from './security.ts';
-import { authLoginSchema, authOwnerSetupSchema } from './validation.ts';
+import { authLoginSchema, authOwnerResetSchema, authOwnerSetupSchema } from './validation.ts';
 
 export const authRouter = Router();
 
@@ -71,6 +72,20 @@ function verifySetupToken(provided: string | undefined): { ok: boolean; error?: 
     return { ok: false, error: 'رمز الإعداد السري غير صحيح.' };
   }
   return { ok: true };
+}
+
+function verifyOwnerRecoveryToken(providedToken: string): boolean {
+  const configured = (process.env['OWNER_SETUP_TOKEN'] ?? '').trim();
+  if (configured.length < 24) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(configured, 'utf8');
+  const providedBuf = Buffer.from(providedToken.trim(), 'utf8');
+  if (expectedBuf.length !== providedBuf.length) {
+    crypto.timingSafeEqual(expectedBuf, expectedBuf);
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
 // Public check indicating only whether the one-time owner username setup is still unclaimed
@@ -228,6 +243,130 @@ authRouter.post('/setup', authAttemptLimiter, async (req, res) => {
     });
 
     res.status(201).json({
+      token: session.token,
+      user: {
+        id: ownerUser.id,
+        uid: ownerUser.uid,
+        workspaceId: ownerUser.workspaceId,
+        email: ownerUser.email,
+        username: ownerUser.username ?? undefined,
+        displayName: ownerUser.displayName,
+        role: ownerUser.role,
+        isActive: ownerUser.isActive,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+// Secure owner credential recovery always requiring OWNER_SETUP_TOKEN (>= 24 chars, timing-safe),
+// rate limiting, and IP lockouts. Revokes all prior owner sessions and never touches non-owner accounts.
+authRouter.post('/reset-owner', authAttemptLimiter, async (req, res) => {
+  const ip = getClientIp(req);
+  if (await isAuthLocked(ip)) {
+    res.status(429).json({ error: 'تم حظر المحاولات مؤقتاً. يرجى الانتظار 15 دقيقة.' });
+    return;
+  }
+
+  const parsed = authOwnerResetSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const msg = parsed.error.issues[0]?.message || 'البيانات المدخلة غير صالحة.';
+    res.status(400).json({ error: msg });
+    return;
+  }
+
+  if (!verifyOwnerRecoveryToken(parsed.data.setupToken)) {
+    await recordFailedAuth(ip);
+    await logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'رفض استعادة حساب المالك',
+      details: 'محاولة إعادة تعيين كلمة مرور المالك برمز إعداد غير صحيح أو غير مهيأ',
+      severity: 'warning',
+      ipAddress: ip,
+    });
+    res.status(403).json({ error: 'غير مصرح لك بتنفيذ هذه العملية.' });
+    return;
+  }
+
+  const normalizedUsername = normalizeUsername(parsed.data.username);
+  const passwordHash = await hashPassword(parsed.data.newPassword);
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(948271654)`);
+
+      const [matchedByUsername] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.username, normalizedUsername))
+        .limit(1);
+
+      if (matchedByUsername && matchedByUsername.role !== 'owner') {
+        return { kind: 'username_conflict' as const };
+      }
+
+      let targetOwner = matchedByUsername;
+      if (!targetOwner) {
+        const [primaryOwner] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.role, 'owner'))
+          .orderBy(users.id)
+          .limit(1);
+        targetOwner = primaryOwner;
+      }
+
+      if (!targetOwner) {
+        return { kind: 'no_owner' as const };
+      }
+      if (!targetOwner.isActive) {
+        return { kind: 'inactive' as const };
+      }
+
+      await tx.delete(userSessions).where(eq(userSessions.userId, targetOwner.id));
+
+      const [updated] = await tx
+        .update(users)
+        .set({
+          username: normalizedUsername,
+          passwordHash,
+          lastLoginAt: new Date(),
+        })
+        .where(eq(users.id, targetOwner.id))
+        .returning();
+
+      return { kind: 'ok' as const, owner: updated };
+    });
+
+    if (result.kind === 'username_conflict') {
+      res.status(409).json({ error: 'اسم المستخدم هذا مستخدم لحساب موظف آخر بالفعل.' });
+      return;
+    }
+    if (result.kind === 'no_owner') {
+      res.status(404).json({ error: 'لا يوجد حساب مالك مسجل حالياً. استخدم الإعداد الأولي.' });
+      return;
+    }
+    if (result.kind === 'inactive') {
+      res.status(403).json({ error: 'حساب المالك موقوف حالياً.' });
+      return;
+    }
+
+    const ownerUser = result.owner;
+    const session = await createUserSession(ownerUser.id);
+    await clearFailedAuth(ip);
+    await clearFailedAuth(`user:${normalizedUsername}`);
+    await logSecurityEvent({
+      workspaceId: ownerUser.workspaceId,
+      userId: ownerUser.id,
+      userName: ownerUser.displayName,
+      action: 'إعادة تعيين كلمة مرور المالك',
+      details: `تمت استعادة وتحديث بيانات دخول المالك (${ownerUser.username}) باستخدام رمز الإعداد`,
+      severity: 'warning',
+      ipAddress: ip,
+    });
+
+    res.json({
       token: session.token,
       user: {
         id: ownerUser.id,

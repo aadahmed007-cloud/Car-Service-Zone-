@@ -48,6 +48,7 @@ interface WorkshopContextType {
   setupProtected: boolean;
   signInWithUsername: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   setupOwnerAccount: (username: string, password: string, displayName?: string, setupToken?: string) => Promise<{ ok: boolean; error?: string }>;
+  resetOwnerAccount: (username: string, newPassword: string, setupToken: string) => Promise<{ ok: boolean; error?: string }>;
   signOutUser: () => Promise<void>;
   toastError: string | null;
   clearToastError: () => void;
@@ -338,6 +339,51 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       } catch {
         clearSessionToken();
         return { ok: false, error: 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
+      }
+    },
+    [loadBootstrap],
+  );
+
+  const resetOwnerAccount = useCallback(
+    async (
+      username: string,
+      newPassword: string,
+      setupToken: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/reset-owner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            newPassword,
+            setupToken,
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msg =
+            (body && typeof body.error === 'string' && body.error) ||
+            `تعذّر إعادة تعيين كلمة المرور حالياً (خطأ ${res.status}).`;
+          return { ok: false, error: msg };
+        }
+        if (!body?.token) {
+          return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
+        }
+        setNeedsOwnerSetup(false);
+        setSessionToken(body.token);
+        await loadBootstrap();
+        return { ok: true };
+      } catch (err) {
+        clearSessionToken();
+        return {
+          ok: false,
+          error:
+            err instanceof Error && err.message && err.message !== 'AUTH_REQUIRED'
+              ? err.message
+              : 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.',
+        };
       }
     },
     [loadBootstrap],
@@ -1148,6 +1194,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setupProtected,
         signInWithUsername,
         setupOwnerAccount,
+        resetOwnerAccount,
         signOutUser,
         toastError,
         clearToastError,
