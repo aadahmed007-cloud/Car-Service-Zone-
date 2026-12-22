@@ -47,6 +47,32 @@ const authAttemptLimiter = rateLimit({
   },
 });
 
+function verifySetupToken(provided: string | undefined): { ok: boolean; error?: string } {
+  const configured = process.env['OWNER_SETUP_TOKEN']?.trim() || '';
+  const isProd = process.env['NODE_ENV'] === 'production';
+
+  if (!configured) {
+    if (isProd) {
+      return {
+        ok: false,
+        error: 'إعداد المالك الأولي معطّل في الإنتاج حتى يتم ضبط OWNER_SETUP_TOKEN على الخادم.',
+      };
+    }
+    return { ok: true };
+  }
+
+  if (!provided) {
+    return { ok: false, error: 'رمز الإعداد السري مطلوب لتفعيل حساب المالك.' };
+  }
+
+  const expectedBuf = Buffer.from(configured, 'utf8');
+  const providedBuf = Buffer.from(provided.trim(), 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return { ok: false, error: 'رمز الإعداد السري غير صحيح.' };
+  }
+  return { ok: true };
+}
+
 // Public check indicating only whether the one-time owner username setup is still unclaimed
 authRouter.get('/setup-status', async (_req, res) => {
   try {
@@ -55,14 +81,15 @@ authRouter.get('/setup-status', async (_req, res) => {
       .from(users)
       .where(isNotNull(users.passwordHash))
       .limit(1);
-    res.json({ needsSetup: existing.length === 0 });
+    const setupProtected = Boolean(process.env['OWNER_SETUP_TOKEN']?.trim() || process.env['NODE_ENV'] === 'production');
+    res.json({ needsSetup: existing.length === 0, setupProtected });
   } catch {
     res.status(500).json({ error: 'تعذّر التحقق من حالة الإعداد حالياً.' });
   }
 });
 
 // One-time atomic setup: lets the workshop owner claim the first username + password when none exist yet.
-// Permanently locks itself once any account has a password hash.
+// Protected by OWNER_SETUP_TOKEN in production and permanently locks itself once any account has a password hash.
 authRouter.post('/setup', authAttemptLimiter, async (req, res) => {
   const ip = getClientIp(req);
   if (await isAuthLocked(ip)) {
@@ -74,6 +101,20 @@ authRouter.post('/setup', authAttemptLimiter, async (req, res) => {
   if (!parsed.success) {
     const msg = parsed.error.issues[0]?.message || 'البيانات المدخلة غير صالحة.';
     res.status(400).json({ error: msg });
+    return;
+  }
+
+  const tokenCheck = verifySetupToken(parsed.data.setupToken);
+  if (!tokenCheck.ok) {
+    await recordFailedAuth(ip);
+    await logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'رفض إعداد المالك الأول',
+      details: 'محاولة تنفيذ /api/auth/setup بدون رمز إعداد سري صالح',
+      severity: 'critical',
+      ipAddress: ip,
+    });
+    res.status(403).json({ error: tokenCheck.error || 'غير مصرح بتنفيذ الإعداد الأولي.' });
     return;
   }
 
@@ -220,6 +261,11 @@ authRouter.post('/login', authAttemptLimiter, async (req, res) => {
   }
 
   const normalizedUsername = normalizeUsername(parsed.data.username);
+  const accountLockKey = `user:${normalizedUsername}`;
+  if (await isAuthLocked(accountLockKey)) {
+    res.status(429).json({ error: 'تم حظر المحاولات مؤقتاً بسبب تكرار المحاولات الخاطئة. يرجى الانتظار 15 دقيقة.' });
+    return;
+  }
 
   try {
     const [account] = await db
@@ -231,6 +277,7 @@ authRouter.post('/login', authAttemptLimiter, async (req, res) => {
     const passwordValid = await verifyPassword(parsed.data.password, account?.passwordHash);
     if (!account || !passwordValid) {
       await recordFailedAuth(ip);
+      await recordFailedAuth(accountLockKey, 10);
       await logSecurityEvent({
         workspaceId: account?.workspaceId ?? null,
         userName: normalizedUsername,
@@ -258,6 +305,7 @@ authRouter.post('/login', authAttemptLimiter, async (req, res) => {
     }
 
     await clearFailedAuth(ip);
+    await clearFailedAuth(accountLockKey);
     await db
       .update(users)
       .set({ lastLoginAt: new Date() })
@@ -294,12 +342,20 @@ authRouter.post('/login', authAttemptLimiter, async (req, res) => {
 });
 
 authRouter.post('/logout', async (req, res) => {
+  const ip = getClientIp(req);
   try {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice('Bearer '.length).trim();
       if (token.startsWith(SESSION_TOKEN_PREFIX)) {
         await revokeUserSessionByToken(token);
+        void logSecurityEvent({
+          userName: 'مستخدم مسجل',
+          action: 'تسجيل خروج',
+          details: 'تم إنهاء جلسة الدخول وإلغاء التوكن من قاعدة البيانات',
+          severity: 'info',
+          ipAddress: ip,
+        });
       }
     }
     res.json({ ok: true });

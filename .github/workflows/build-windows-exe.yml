@@ -18,16 +18,19 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Install dependencies
-        run: npm install
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
 
       - name: Build web app
-        run: npm run build
+        run: bun run build
 
       - name: Package Windows EXE (installer + portable)
-        run: npm run dist:win
+        run: bun run dist:win
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

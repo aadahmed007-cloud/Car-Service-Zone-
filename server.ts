@@ -33,16 +33,37 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-// Enforce HTTPS redirect behind reverse proxy in production
+// Strict CORS allowlist (never '*' with authenticated APIs)
+const allowedOrigins = buildAllowedOrigins();
+const allowedHosts = new Set<string>();
+for (const origin of allowedOrigins) {
+  try {
+    allowedHosts.add(new URL(origin).host.toLowerCase());
+  } catch {
+    // ignore invalid origin
+  }
+}
+
+// Enforce HTTPS redirect behind reverse proxy in production (validated against allowed hosts to prevent Host Header Injection)
 if (isProduction) {
   app.use((req, res, next) => {
     const proto = req.headers['x-forwarded-proto'];
     if (proto === 'http') {
-      const host = req.headers.host;
-      if (host) {
-        res.redirect(301, `https://${host}${req.originalUrl}`);
+      const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+      const normalizedHost = rawHost.toLowerCase();
+      if (normalizedHost && allowedHosts.has(normalizedHost)) {
+        res.redirect(301, `https://${rawHost}${req.originalUrl}`);
         return;
       }
+      if (allowedHosts.size > 0) {
+        const canonicalOrigin = [...allowedOrigins].find((o) => o.startsWith('https://'));
+        if (canonicalOrigin) {
+          res.redirect(301, `${canonicalOrigin}${req.originalUrl}`);
+          return;
+        }
+      }
+      res.status(400).end();
+      return;
     }
     next();
   });
@@ -101,21 +122,33 @@ app.use(
   }),
 );
 
+// Additional defense-in-depth Permissions-Policy header
+app.use((_req, res, next) => {
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  next();
+});
+
 // Block access to exposed sensitive/internal paths before any static handler.
+// Decode URL-encoding safely first so /%2eenv or /%2egit cannot bypass the filter.
 // Note: /node_modules is blocked in production, while Vite dev mode needs /node_modules/.vite/* to boot the app.
 const BLOCKED_PATH_RE = isProduction
-  ? /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db|node_modules)(?:\/|$)|\.(?:sql|bak|log|env)$/i
-  : /^\/(?:\.env|\.git|storage|drizzle|server\.ts|src\/db)(?:\/|$)|\.(?:sql|bak|log|env)$/i;
+  ? /^\/(?:\.env(?:\.[^/]+)?|\.git|\.github|storage|drizzle|electron|tests|server\.ts|src\/db|node_modules|package\.json|bun\.lock|tsconfig\.json|vite\.config\.ts|firebase-applet-config\.json)(?:\/|$)|\.(?:sql|bak|log|env|orig|tmp|swp)$/i
+  : /^\/(?:\.env(?:\.[^/]+)?|\.git|\.github|storage|drizzle|electron|tests|server\.ts|src\/db|package\.json|bun\.lock|tsconfig\.json|vite\.config\.ts)(?:\/|$)|\.(?:sql|bak|log|env|orig|tmp|swp)$/i;
 app.use((req, res, next) => {
-  if (BLOCKED_PATH_RE.test(req.path)) {
+  let decodedPath = req.path;
+  try {
+    decodedPath = decodeURIComponent(req.path);
+  } catch {
+    res.status(400).end();
+    return;
+  }
+  if (BLOCKED_PATH_RE.test(decodedPath) || BLOCKED_PATH_RE.test(req.path)) {
     res.status(404).end();
     return;
   }
   next();
 });
 
-// Strict CORS allowlist (never '*' with authenticated APIs)
-const allowedOrigins = buildAllowedOrigins();
 app.use(
   '/api',
   cors({
@@ -154,6 +187,26 @@ const apiLimiter = rateLimit({
     res.status(429).json({ error: 'عدد الطلبات مرتفع جداً. يرجى الانتظار دقيقة ثم المحاولة.' });
   },
 });
+const mutationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method),
+  store: new PgRateLimitStore('mutation:'),
+  handler: (req, res) => {
+    void logSecurityEvent({
+      userName: 'غير معروف',
+      action: 'تجاوز حد طلبات التعديل (429)',
+      details: `تجاوز حد طلبات التعديل على ${req.method} ${req.path}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+    res.status(429).json({ error: 'تم تجاوز الحد المسموح به من عمليات التعديل. يرجى الانتظار دقيقة ثم المحاولة.' });
+  },
+});
+
+app.use('/api', mutationLimiter);
 app.use('/api', apiLimiter);
 
 // Tighter body size limits per route

@@ -12,7 +12,8 @@ const SUSPICIOUS_THRESHOLD = 5;
 function redactSensitiveText(input: string): string {
   return input
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/(password|token|secret|apiKey|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/\bcsz_[A-Za-z0-9_-]{16,}\b/g, 'csz_[REDACTED]')
+    .replace(/(password|newPassword|passwordHash|token|secret|apiKey|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
     .slice(0, 500);
 }
 
@@ -184,7 +185,11 @@ export function enforceSameOriginForMutations(allowedOrigins: Set<string>) {
       requestHost &&
       (() => {
         try {
-          return new URL(origin).host === requestHost;
+          const parsedOrigin = new URL(origin);
+          if (process.env['NODE_ENV'] === 'production' && parsedOrigin.protocol !== 'https:') {
+            return false;
+          }
+          return parsedOrigin.host === requestHost;
         } catch {
           return false;
         }

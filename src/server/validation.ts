@@ -279,10 +279,33 @@ export const usernameSchema = z
   .max(40, 'اسم المستخدم يجب ألا يتجاوز 40 حرفاً')
   .regex(/^[A-Za-z0-9._-]+$/, 'اسم المستخدم يقبل أحرف إنجليزية وأرقام والنقطة والشرطة فقط');
 
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty123',
+  'admin123',
+  'admin1234',
+  'letmein1',
+  'welcome1',
+  'abcdefgh',
+  '00000000',
+  '11111111',
+]);
+
 export const passwordSchema = z
   .string()
   .min(8, 'كلمة المرور يجب أن تكون 8 أحرف على الأقل')
-  .max(128, 'كلمة المرور طويلة جداً');
+  .max(128, 'كلمة المرور طويلة جداً')
+  .refine((val) => /[A-Za-z]/.test(val) && /\d/.test(val), {
+    message: 'كلمة المرور يجب أن تحتوي على أحرف إنجليزية وأرقام معاً',
+  })
+  .refine((val) => !COMMON_WEAK_PASSWORDS.has(val.trim().toLowerCase()), {
+    message: 'كلمة المرور شائعة وضعيفة جداً. يرجى اختيار كلمة مرور أقوى',
+  });
 
 export const authLoginSchema = z
   .object({
@@ -296,6 +319,7 @@ export const authOwnerSetupSchema = z
     username: usernameSchema,
     password: passwordSchema,
     displayName: nonEmptyText(120).optional(),
+    setupToken: z.string().trim().min(1).max(256).optional(),
   })
   .strict();
 

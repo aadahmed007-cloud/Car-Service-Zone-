@@ -23,7 +23,7 @@ export default defineConfig({
     user,
     password,
     database: sqlDbName,
-    ssl: false,
+    ssl: process.env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
   },
   verbose: true,
 });

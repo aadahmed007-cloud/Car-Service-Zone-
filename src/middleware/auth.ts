@@ -78,7 +78,7 @@ export async function isAuthLocked(ip: string): Promise<boolean> {
   }
 }
 
-export async function recordFailedAuth(ip: string): Promise<void> {
+export async function recordFailedAuth(ip: string, maxAttempts = MAX_FAILED_AUTH): Promise<void> {
   try {
     const windowMsText = String(AUTH_WINDOW_MS);
     const lockMsText = String(AUTH_LOCK_MS);
@@ -96,7 +96,7 @@ export async function recordFailedAuth(ip: string): Promise<void> {
         END,
         locked_until = CASE
           WHEN auth_lockouts.first_attempt_at <= NOW() - (${windowMsText}::double precision * INTERVAL '1 millisecond') THEN NULL
-          WHEN auth_lockouts.failed_count + 1 >= ${MAX_FAILED_AUTH} THEN NOW() + (${lockMsText}::double precision * INTERVAL '1 millisecond')
+          WHEN auth_lockouts.failed_count + 1 >= ${maxAttempts} THEN NOW() + (${lockMsText}::double precision * INTERVAL '1 millisecond')
           ELSE auth_lockouts.locked_until
         END
     `);
@@ -176,7 +176,7 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token, true);
     const email = (decoded.email ?? '').trim();
     const normalizedEmail = email.toLowerCase();
     const displayName = decoded.name || (email ? email.split('@')[0] : 'مستخدم');
@@ -186,7 +186,7 @@ export const requireAuth = async (
       const allowedEmails = parseAllowedEmails();
       const isAllowed =
         Boolean(normalizedEmail) &&
-        decoded.email_verified !== false &&
+        decoded.email_verified === true &&
         allowedEmails.has(normalizedEmail);
 
       if (!isAllowed) {

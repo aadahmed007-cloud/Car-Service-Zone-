@@ -28,6 +28,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
     themeMode,
     toggleTheme,
     needsOwnerSetup,
+    setupProtected,
     signInWithUsername,
     setupOwnerAccount,
   } = useWorkshop();
@@ -46,6 +47,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
   const [setupUsername, setSetupUsername] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+  const [setupToken, setSetupToken] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifiedPulse, setIsVerifiedPulse] = useState(false);
@@ -104,17 +106,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
       setError('اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً (أحرف إنجليزية وأرقام والنقطة والشرطة فقط).');
       return;
     }
-    if (setupPassword.length < 8) {
-      setError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
+    if (setupPassword.length < 8 || !/[A-Za-z]/.test(setupPassword) || !/\d/.test(setupPassword)) {
+      setError('كلمة المرور يجب أن تكون 8 أحرف على الأقل وتحتوي على أحرف إنجليزية وأرقام.');
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
       setError('كلمتا المرور غير متطابقتين.');
       return;
     }
+    if (setupProtected && !setupToken.trim()) {
+      setError('يرجى إدخال رمز الإعداد السري (OWNER_SETUP_TOKEN).');
+      return;
+    }
 
     setIsLoading(true);
-    const result = await setupOwnerAccount(cleanUsername, setupPassword, setupDisplayName);
+    const result = await setupOwnerAccount(cleanUsername, setupPassword, setupDisplayName, setupToken);
     setIsLoading(false);
 
     if (!result.ok) {
@@ -388,6 +394,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ externalError }) => {
                   />
                 </div>
               </div>
+
+              {setupProtected && (
+                <div className="neu-well rounded-[18px] px-4 py-2.5 flex items-center gap-3">
+                  <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--neu-muted)' }} />
+                  <div className="flex-1 min-w-0">
+                    <label htmlFor="setup-token" className="block text-[10px] font-bold mb-0.5" style={{ color: 'var(--neu-muted)' }}>
+                      رمز الإعداد السري (OWNER_SETUP_TOKEN) *
+                    </label>
+                    <input
+                      id="setup-token"
+                      type="password"
+                      dir="ltr"
+                      required
+                      autoComplete="off"
+                      value={setupToken}
+                      onChange={(e) => {
+                        setSetupToken(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="••••••••••••••••"
+                      className="w-full bg-transparent text-xs font-bold text-left focus:outline-none placeholder:opacity-50"
+                      style={{ color: 'var(--neu-text)' }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {displayError && (
                 <div

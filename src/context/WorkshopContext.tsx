@@ -45,8 +45,9 @@ interface WorkshopContextType {
   isAuthLoading: boolean;
   authError: string | null;
   needsOwnerSetup: boolean;
+  setupProtected: boolean;
   signInWithUsername: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  setupOwnerAccount: (username: string, password: string, displayName?: string) => Promise<{ ok: boolean; error?: string }>;
+  setupOwnerAccount: (username: string, password: string, displayName?: string, setupToken?: string) => Promise<{ ok: boolean; error?: string }>;
   signOutUser: () => Promise<void>;
   toastError: string | null;
   clearToastError: () => void;
@@ -184,6 +185,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [users, setUsers] = useState<User[]>([]);
   const [appAccounts, setAppAccounts] = useState<AppAccount[]>([]);
   const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
+  const [setupProtected, setSetupProtected] = useState(false);
 
   useEffect(() => {
     try {
@@ -261,6 +263,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!res.ok) return;
       const body = await res.json();
       setNeedsOwnerSetup(Boolean(body?.needsSetup));
+      setSetupProtected(Boolean(body?.setupProtected));
     } catch {
       // Ignore network hiccup during status probe
     }
@@ -301,6 +304,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       username: string,
       password: string,
       displayName?: string,
+      setupToken?: string,
     ): Promise<{ ok: boolean; error?: string }> => {
       setAuthError(null);
       try {
@@ -311,6 +315,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             username,
             password,
             ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+            ...(setupToken?.trim() ? { setupToken: setupToken.trim() } : {}),
           }),
         });
         const body = await res.json().catch(() => null);
@@ -1140,6 +1145,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isAuthLoading,
         authError,
         needsOwnerSetup,
+        setupProtected,
         signInWithUsername,
         setupOwnerAccount,
         signOutUser,
