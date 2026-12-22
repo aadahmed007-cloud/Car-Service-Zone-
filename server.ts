@@ -15,17 +15,20 @@ import { PgRateLimitStore } from './src/server/pgRateLimitStore.ts';
 const PORT = Number(process.env['PORT'] || 3000);
 const isProduction = process.env['NODE_ENV'] === 'production';
 
-// Fail closed in production when core database environment variables are missing
+// Warn loudly in production when runtime secrets/config are missing while keeping endpoints fail-closed (HTTP 403/500)
+// instead of exiting before binding PORT (which causes Cloud Run HEALTH_CHECK_CONTAINER_ERROR).
 if (isProduction) {
   const requiredVars = ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'];
   const missing = requiredVars.filter((name) => !process.env[name]);
   if (missing.length > 0) {
-    console.error('Missing required runtime environment variables:', missing.join(', '));
-    process.exit(1);
+    console.error('[STARTUP WARNING] Missing runtime database environment variables:', missing.join(', '));
   }
   if (parseAllowedEmails().size === 0) {
-    console.error('Missing or empty required environment variable: ALLOWED_EMAILS must contain at least one authorized email in production.');
-    process.exit(1);
+    console.error('[STARTUP WARNING] ALLOWED_EMAILS is missing or empty in production; new Google sign-ins will remain blocked (HTTP 403) until configured.');
+  }
+  const ownerSetupToken = (process.env['OWNER_SETUP_TOKEN'] ?? '').trim();
+  if (ownerSetupToken.length < 24) {
+    console.error('[STARTUP WARNING] OWNER_SETUP_TOKEN is missing or shorter than 24 characters in production; POST /api/auth/setup will remain blocked (HTTP 403) until configured.');
   }
 }
 
@@ -169,6 +172,11 @@ app.use(
 // Defense-in-depth Origin/CSRF guard on state-changing API calls
 app.use('/api', enforceSameOriginForMutations(allowedOrigins));
 
+// Health check before DB-backed rate limiter so container startup probes respond immediately
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok' });
+});
+
 // Rate limiting returning HTTP 429 (backed by shared PostgreSQL store)
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -214,11 +222,6 @@ app.use('/api/backup/import', express.json({ limit: '10mb' }));
 app.use('/api/upload/logo', express.json({ limit: '4mb' }));
 app.use('/api', express.json({ limit: '2mb' }));
 
-// Health check (exposes no internal DB/env details)
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok' });
-});
-
 // Public validated logo endpoint (outside public/, strict headers)
 app.use('/api/public', publicLogoRouter);
 
@@ -263,8 +266,6 @@ async function verifyRequiredSecurityTables(): Promise<void> {
 }
 
 async function startServer() {
-  await verifyRequiredSecurityTables();
-
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir, { dotfiles: 'ignore', index: false }));
@@ -282,6 +283,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Car Service Zone server listening on port ${PORT} (${isProduction ? 'production' : 'development'})`);
+    // Verify required security tables asynchronously after binding PORT so cold-start DB latency
+    // does not trigger Cloud Run container health-check timeouts.
+    void verifyRequiredSecurityTables().catch((err) => {
+      console.error('[DB CHECK WARNING]', err instanceof Error ? err.message : err);
+    });
   });
 }
 
