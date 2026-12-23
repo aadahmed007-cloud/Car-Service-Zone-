@@ -24,7 +24,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   onConfirmPrint,
   initialFormat = 'a4',
 }) => {
-  const { settings, workOrders, customers, vehicles, payments } = useWorkshop();
+  const { settings, workOrders, customers, vehicles, payments, invoiceReturns } = useWorkshop();
   const [format, setFormat] = useState<PrintDocumentFormat>(initialFormat);
 
   useEffect(() => {
@@ -44,18 +44,20 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       ? vehicles.find((v) => v.id === workOrder.vehicleId) || null
       : vehicles.find((v) => v.plateNumber === invoice.plateNumber) || null;
     const invoicePayments = payments.filter((p) => p.invoiceId === invoice.id);
+    const returns = invoiceReturns.filter((r) => r.invoiceId === invoice.id);
 
     const extras = {
       workOrder,
       customer,
       vehicle,
       payments: invoicePayments,
+      returns,
     };
 
     return format === 'thermal80'
       ? buildThermalReceiptHtml(invoice, settings, extras)
       : buildInvoiceDocumentHtml(invoice, settings, extras);
-  }, [invoice, settings, workOrders, customers, vehicles, payments, format]);
+  }, [invoice, settings, workOrders, customers, vehicles, payments, invoiceReturns, format]);
 
   return (
     <PrintPreviewModal

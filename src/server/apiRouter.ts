@@ -11,13 +11,16 @@ import {
   cashBoxTransfers,
   customers,
   expenses,
+  invoiceReturns,
   invoices,
   notifications,
   parts,
   payments,
   purchaseOrders,
+  serviceBookings,
   shiftClosures,
   staffMembers,
+  supplierPayments,
   suppliers,
   uploadedFiles,
   users,
@@ -43,18 +46,22 @@ import {
   customerUpdateSchema,
   expenseCreateSchema,
   invoiceDiscountSchema,
+  invoiceReturnCreateSchema,
   logoUploadSchema,
   partCreateSchema,
   partUpdateSchema,
   purchaseOrderCreateSchema,
   recordPaymentSchema,
   safeId,
+  serviceBookingCreateSchema,
+  serviceBookingUpdateSchema,
   settingsUpdateSchema,
   shiftClosureCreateSchema,
   staffCreateSchema,
   staffUpdateSchema,
   stockAdjustSchema,
   supplierCreateSchema,
+  supplierPaymentCreateSchema,
   validateImageDataUrl,
   vehicleCreateSchema,
   vehicleUpdateSchema,
@@ -192,6 +199,12 @@ apiRouter.get('/bootstrap', async (req: AuthRequest, res) => {
       cashBoxes: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxes : [],
       cashBoxTransfers: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxTransfers : [],
       shiftClosures: user.role === 'owner' || user.role === 'accountant' ? data.shiftClosures : [],
+      supplierPayments: user.role === 'owner' || user.role === 'accountant' ? data.supplierPayments : [],
+      invoiceReturns: user.role === 'technician' ? [] : data.invoiceReturns,
+      serviceBookings: data.serviceBookings.map((b) => ({
+        ...b,
+        estimatedCost: user.role === 'technician' ? 0 : b.estimatedCost,
+      })),
       activityLogs: user.role === 'owner' ? data.activityLogs : [],
     };
     res.json({ user, data: scopedData });
@@ -863,6 +876,164 @@ apiRouter.post('/purchase-orders/:id/receive', requireRole('owner', 'accountant'
     });
     const { workspaceId: _w, ...out } = received;
     res.json({ purchaseOrder: { ...out, receivedDate: out.receivedDate ?? undefined } });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.post('/suppliers/payments', requireRole('owner', 'accountant'), async (req: AuthRequest, res) => {
+  const input = parseBody(supplierPaymentCreateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+  try {
+    const inserted = await db.transaction(async (tx) => {
+      const amount = roundMoney(input.amount);
+      const [sup] = await tx
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.workspaceId, user.workspaceId), eq(suppliers.id, input.supplierId)))
+        .limit(1)
+        .for('update');
+      if (!sup) {
+        throw new Error('المورد المحدد غير موجود.');
+      }
+
+      if (input.purchaseOrderId) {
+        const [po] = await tx
+          .select()
+          .from(purchaseOrders)
+          .where(and(eq(purchaseOrders.workspaceId, user.workspaceId), eq(purchaseOrders.id, input.purchaseOrderId)))
+          .limit(1)
+          .for('update');
+        if (!po || po.supplierId !== sup.id) {
+          throw new Error('أمر الشراء المحدد لا يتبع هذا المورد.');
+        }
+        if (po.status !== 'received') {
+          throw new Error('يجب استلام أمر الشراء أولاً قبل ربط سداد نقدي به.');
+        }
+        const existingPoPayments = await tx
+          .select({ amount: supplierPayments.amount })
+          .from(supplierPayments)
+          .where(
+            and(
+              eq(supplierPayments.workspaceId, user.workspaceId),
+              eq(supplierPayments.purchaseOrderId, po.id),
+            ),
+          );
+        const alreadyPaidOnPo = existingPoPayments.reduce((sum, r) => roundMoney(sum + r.amount), 0);
+        const poRemaining = roundMoney(Math.max(0, po.totalAmount - alreadyPaidOnPo));
+        if (amount > poRemaining + 0.01) {
+          throw new Error(`المبلغ يتجاوز المتبقي على أمر الشراء (${poRemaining}).`);
+        }
+      }
+
+      const [cb] = await tx
+        .select()
+        .from(cashBoxes)
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.cashBox)))
+        .limit(1)
+        .for('update');
+      if (!cb) {
+        throw new Error('الخزينة المحددة غير موجودة.');
+      }
+      if (roundMoney(cb.balance) + 0.001 < amount) {
+        throw new Error(`رصيد (${cb.name}) غير كافٍ لسداد الدفعة (${cb.balance}).`);
+      }
+
+      await tx
+        .update(cashBoxes)
+        .set({ balance: roundMoney(cb.balance - amount) })
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
+
+      const [row] = await tx
+        .insert(supplierPayments)
+        .values({
+          workspaceId: user.workspaceId,
+          id: `SPAY-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+          supplierId: sup.id,
+          supplierName: sup.name,
+          purchaseOrderId: input.purchaseOrderId || null,
+          amount,
+          paymentMethod: input.paymentMethod,
+          cashBox: cb.name,
+          paymentDate: input.paymentDate || new Date().toISOString().substring(0, 10),
+          notes: input.notes || null,
+          paidBy: user.displayName,
+        })
+        .returning();
+
+      return row;
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'سداد دفعة مورد',
+      details: `سداد ${inserted.amount} للمورد ${inserted.supplierName} من ${inserted.cashBox}${inserted.purchaseOrderId ? ` (أمر شراء ${inserted.purchaseOrderId})` : ''}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const { workspaceId: _w, createdAt: _c, ...out } = inserted;
+    res.status(201).json({
+      supplierPayment: {
+        ...out,
+        purchaseOrderId: out.purchaseOrderId ?? undefined,
+        notes: out.notes ?? undefined,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.delete('/suppliers/payments/:id', requireRole('owner'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const user = req.authUser!;
+  try {
+    const deleted = await db.transaction(async (tx) => {
+      const [sp] = await tx
+        .select()
+        .from(supplierPayments)
+        .where(and(eq(supplierPayments.workspaceId, user.workspaceId), eq(supplierPayments.id, id)))
+        .limit(1)
+        .for('update');
+      if (!sp) {
+        throw new Error('سند سداد المورد غير موجود.');
+      }
+
+      const [cb] = await tx
+        .select()
+        .from(cashBoxes)
+        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, sp.cashBox)))
+        .limit(1)
+        .for('update');
+      if (cb) {
+        await tx
+          .update(cashBoxes)
+          .set({ balance: roundMoney(cb.balance + sp.amount) })
+          .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
+      }
+
+      await tx
+        .delete(supplierPayments)
+        .where(and(eq(supplierPayments.workspaceId, user.workspaceId), eq(supplierPayments.id, id)));
+
+      return sp;
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'إلغاء سداد مورد',
+      details: `إلغاء دفعة ${deleted.id} بمبلغ ${deleted.amount} للمورد ${deleted.supplierName} وردها إلى ${deleted.cashBox}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
@@ -1816,9 +1987,264 @@ apiRouter.delete('/invoices/:id', requireRole('owner'), async (req: AuthRequest,
           .set({ invoiceId: null })
           .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, inv.workOrderId)));
       }
+      await tx
+        .delete(invoiceReturns)
+        .where(and(eq(invoiceReturns.workspaceId, user.workspaceId), eq(invoiceReturns.invoiceId, id)));
       await tx.delete(invoices).where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)));
     });
     res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const input = parseBody(invoiceReturnCreateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+
+  try {
+    const outcome = await db.transaction(async (tx) => {
+      const [inv] = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
+        .limit(1)
+        .for('update');
+      if (!inv) {
+        throw new Error('الفاتورة غير موجودة.');
+      }
+
+      const serviceCredit = roundMoney(input.serviceCreditAmount || 0);
+      if (input.returnedParts.length === 0 && serviceCredit <= 0) {
+        throw new Error('يجب تحديد قطعة مرتجعة أو قيمة خصم على الأقل.');
+      }
+
+      const previousReturns = await tx
+        .select()
+        .from(invoiceReturns)
+        .where(and(eq(invoiceReturns.workspaceId, user.workspaceId), eq(invoiceReturns.invoiceId, inv.id)));
+
+      const returnedQtyByPart = new Map<string, number>();
+      for (const prevRet of previousReturns) {
+        for (const item of prevRet.returnedParts) {
+          returnedQtyByPart.set(item.partId, (returnedQtyByPart.get(item.partId) || 0) + item.quantity);
+        }
+      }
+
+      const resolvedReturnedParts: Array<{
+        partId: string;
+        partName: string;
+        quantity: number;
+        unitPrice: number;
+        totalAmount: number;
+      }> = [];
+      let partsSubtotalCredit = 0;
+
+      if (input.returnedParts.length > 0) {
+        if (!inv.workOrderId) {
+          throw new Error('لا يوجد أمر شغل مرتبط بهذه الفاتورة لإرجاع قطع غيار.');
+        }
+        const [wo] = await tx
+          .select()
+          .from(workOrders)
+          .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, inv.workOrderId)))
+          .limit(1)
+          .for('update');
+        if (!wo) {
+          throw new Error('أمر الشغل المرتبط بالفاتورة غير موجود.');
+        }
+
+        const woPartMeta = new Map<string, { partName: string; qty: number; totalPrice: number }>();
+        for (const wp of wo.parts) {
+          const cur = woPartMeta.get(wp.partId);
+          if (cur) {
+            cur.qty += wp.quantity;
+            cur.totalPrice = roundMoney(cur.totalPrice + wp.totalPrice);
+          } else {
+            woPartMeta.set(wp.partId, {
+              partName: wp.partName,
+              qty: wp.quantity,
+              totalPrice: roundMoney(wp.totalPrice),
+            });
+          }
+        }
+
+        const mergedRequestQty = new Map<string, number>();
+        for (const reqItem of input.returnedParts) {
+          mergedRequestQty.set(reqItem.partId, (mergedRequestQty.get(reqItem.partId) || 0) + reqItem.quantity);
+        }
+
+        for (const [partId, reqQty] of mergedRequestQty.entries()) {
+          const meta = woPartMeta.get(partId);
+          if (!meta || meta.qty <= 0) {
+            throw new Error('إحدى القطع المحددة غير مدرجة في أمر الشغل الخاص بهذه الفاتورة.');
+          }
+          const alreadyReturned = returnedQtyByPart.get(partId) || 0;
+          const returnableQty = meta.qty - alreadyReturned;
+          if (reqQty > returnableQty) {
+            throw new Error(`الكمية المرتجعة للقطعة (${meta.partName}) تتجاوز المتبقي القابل للإرجاع (${returnableQty}).`);
+          }
+
+          const unitPrice = roundMoney(meta.totalPrice / meta.qty);
+          const lineTotal = roundMoney(unitPrice * reqQty);
+          partsSubtotalCredit = roundMoney(partsSubtotalCredit + lineTotal);
+          resolvedReturnedParts.push({
+            partId,
+            partName: meta.partName,
+            quantity: reqQty,
+            unitPrice,
+            totalAmount: lineTotal,
+          });
+
+          if (input.restockParts) {
+            const [partRow] = await tx
+              .select()
+              .from(parts)
+              .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, partId)))
+              .limit(1)
+              .for('update');
+            if (partRow) {
+              const newStock = partRow.quantityInStock + reqQty;
+              await tx
+                .update(parts)
+                .set({
+                  quantityInStock: newStock,
+                  status: recalculateStockStatus(newStock, partRow.reorderLevel),
+                })
+                .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, partId)));
+            }
+          }
+        }
+      }
+
+      const subtotalCredit = roundMoney(partsSubtotalCredit + serviceCredit);
+      if (subtotalCredit <= 0) {
+        throw new Error('قيمة المرتجع يجب أن تكون أكبر من صفر.');
+      }
+      if (subtotalCredit > roundMoney(inv.subtotal) + 0.01) {
+        throw new Error(`قيمة المرتجع (${subtotalCredit}) تتجاوز صافي الفاتورة المتاح (${inv.subtotal}).`);
+      }
+
+      const newSubtotal = roundMoney(Math.max(0, inv.subtotal - subtotalCredit));
+      const newDiscount = roundMoney(Math.min(inv.discount, newSubtotal));
+      const calc = await computeInvoiceValues(user.workspaceId, newSubtotal, newDiscount);
+
+      const taxCredit = roundMoney(Math.max(0, inv.taxAmount - calc.taxAmount));
+      const totalCredit = roundMoney(Math.max(0, inv.totalAmount - calc.totalAmount));
+
+      let refundAmount = 0;
+      let newPaidAmount = roundMoney(inv.paidAmount);
+      let refundCashBoxName: string | null = null;
+
+      if (newPaidAmount > calc.totalAmount + 0.005) {
+        refundAmount = roundMoney(newPaidAmount - calc.totalAmount);
+        newPaidAmount = calc.totalAmount;
+        if (!input.refundCashBox) {
+          throw new Error(`يرجى اختيار الخزينة لرد فرق الدفع للعميل (${refundAmount}).`);
+        }
+        const [cb] = await tx
+          .select()
+          .from(cashBoxes)
+          .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.refundCashBox)))
+          .limit(1)
+          .for('update');
+        if (!cb) {
+          throw new Error('خزينة الاسترداد المحددة غير موجودة.');
+        }
+        if (roundMoney(cb.balance) + 0.001 < refundAmount) {
+          throw new Error(`رصيد (${cb.name}) غير كافٍ لرد الفرق النقدي (${refundAmount}).`);
+        }
+        await tx
+          .update(cashBoxes)
+          .set({ balance: roundMoney(cb.balance - refundAmount) })
+          .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
+        refundCashBoxName = cb.name;
+      }
+
+      const rawRemaining = roundMoney(Math.max(0, calc.totalAmount - newPaidAmount));
+      const newStatus: 'paid' | 'partial' | 'unpaid' =
+        rawRemaining <= 0.01 ? 'paid' : newPaidAmount > 0 ? 'partial' : 'unpaid';
+      const finalRemaining = newStatus === 'paid' ? 0 : rawRemaining;
+
+      const returnId = `CRN-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      const returnDate = input.returnDate || new Date().toISOString().substring(0, 10);
+
+      const [insertedReturn] = await tx
+        .insert(invoiceReturns)
+        .values({
+          workspaceId: user.workspaceId,
+          id: returnId,
+          invoiceId: inv.id,
+          workOrderId: inv.workOrderId || null,
+          customerName: inv.customerName,
+          plateNumber: inv.plateNumber,
+          returnDate,
+          reason: input.reason,
+          restockParts: input.restockParts,
+          returnedParts: resolvedReturnedParts,
+          serviceCreditAmount: serviceCredit,
+          subtotalCredit,
+          taxCredit,
+          totalCredit,
+          refundAmount,
+          refundCashBox: refundCashBoxName,
+          createdBy: user.displayName,
+        })
+        .returning();
+
+      const updatedSummary = [
+        ...inv.itemsSummary,
+        {
+          description: `إشعار خصم ومرتجع (${returnId}): ${input.reason}`,
+          amount: -subtotalCredit,
+        },
+      ];
+
+      const [updatedInv] = await tx
+        .update(invoices)
+        .set({
+          subtotal: calc.subtotal,
+          discount: calc.discount,
+          taxAmount: calc.taxAmount,
+          totalAmount: calc.totalAmount,
+          paidAmount: newPaidAmount,
+          remainingAmount: finalRemaining,
+          status: newStatus,
+          itemsSummary: updatedSummary,
+        })
+        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, inv.id)))
+        .returning();
+
+      return { insertedReturn, updatedInv };
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'إصدار إشعار خصم ومرتجع',
+      details: `إشعار ${outcome.insertedReturn.id} على الفاتورة ${id} بقيمة ${outcome.insertedReturn.totalCredit}${outcome.insertedReturn.refundAmount > 0 ? ` (رد نقدي ${outcome.insertedReturn.refundAmount} من ${outcome.insertedReturn.refundCashBox})` : ''}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+
+    const { workspaceId: _iw, createdAt: _ic, ...invOut } = outcome.updatedInv;
+    const { workspaceId: _rw, createdAt: _rc, ...retOut } = outcome.insertedReturn;
+    res.status(201).json({
+      invoice: {
+        ...invOut,
+        paymentMethod: invOut.paymentMethod ?? undefined,
+        cashBox: invOut.cashBox ?? undefined,
+      },
+      invoiceReturn: {
+        ...retOut,
+        workOrderId: retOut.workOrderId ?? undefined,
+        refundCashBox: retOut.refundCashBox ?? undefined,
+      },
+    });
   } catch (err) {
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
@@ -2071,6 +2497,272 @@ apiRouter.post('/cash-boxes/shift-close', requireRole('owner', 'accountant'), as
 
     const { workspaceId: _w, createdAt: _c, ...out } = inserted;
     res.status(201).json({ shiftClosure: { ...out, notes: out.notes ?? undefined } });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+// ---- SERVICE BOOKINGS & QUOTES ----
+apiRouter.post('/bookings', requireRole('owner', 'receptionist', 'accountant'), async (req: AuthRequest, res) => {
+  const input = parseBody(serviceBookingCreateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+
+  try {
+    const inserted = await db.transaction(async (tx) => {
+      const [cust] = await tx
+        .select()
+        .from(customers)
+        .where(and(eq(customers.workspaceId, user.workspaceId), eq(customers.id, input.customerId)))
+        .limit(1);
+      const [veh] = await tx
+        .select()
+        .from(vehicles)
+        .where(and(eq(vehicles.workspaceId, user.workspaceId), eq(vehicles.id, input.vehicleId)))
+        .limit(1);
+
+      if (!cust || !veh) {
+        throw new Error('بيانات العميل أو المركبة غير موجودة.');
+      }
+      if (veh.customerId !== cust.id) {
+        throw new Error('المركبة المحددة غير مسجلة باسم هذا العميل.');
+      }
+
+      const prefix = input.kind === 'quote' ? 'QT' : 'BK';
+      const id = `${prefix}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      const status = input.kind === 'quote' ? 'quoted' : 'scheduled';
+
+      const [row] = await tx
+        .insert(serviceBookings)
+        .values({
+          workspaceId: user.workspaceId,
+          id,
+          kind: input.kind,
+          customerId: cust.id,
+          customerName: cust.name,
+          vehicleId: veh.id,
+          vehicleName: `${veh.make} ${veh.model} (${veh.year})`,
+          plateNumber: veh.plateNumber,
+          scheduledDate: input.scheduledDate,
+          scheduledTime: input.scheduledTime ?? null,
+          requestedServices: input.requestedServices,
+          estimatedCost: roundMoney(input.estimatedCost),
+          notes: input.notes ?? null,
+          status,
+          workOrderId: null,
+          createdBy: user.displayName,
+        })
+        .returning();
+
+      return row;
+    });
+
+    const { workspaceId: _w, createdAt: _c, ...out } = inserted;
+    res.status(201).json({
+      booking: {
+        ...out,
+        scheduledTime: out.scheduledTime ?? undefined,
+        notes: out.notes ?? undefined,
+        workOrderId: out.workOrderId ?? undefined,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.put('/bookings/:id', requireRole('owner', 'receptionist', 'accountant'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const input = parseBody(serviceBookingUpdateSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+
+  try {
+    const [existing] = await db
+      .select()
+      .from(serviceBookings)
+      .where(and(eq(serviceBookings.workspaceId, user.workspaceId), eq(serviceBookings.id, id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'الحجز أو عرض السعر غير موجود.' });
+      return;
+    }
+    if (existing.status === 'converted') {
+      res.status(409).json({ error: 'تم تحويل هذا الحجز إلى كارت صيانة بالفعل ولا يمكن تعديله.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(serviceBookings)
+      .set({
+        scheduledDate: input.scheduledDate ?? existing.scheduledDate,
+        scheduledTime: input.scheduledTime !== undefined ? input.scheduledTime : existing.scheduledTime,
+        requestedServices: input.requestedServices ?? existing.requestedServices,
+        estimatedCost:
+          input.estimatedCost !== undefined ? roundMoney(input.estimatedCost) : existing.estimatedCost,
+        notes: input.notes !== undefined ? input.notes : existing.notes,
+        status: input.status ?? existing.status,
+      })
+      .where(and(eq(serviceBookings.workspaceId, user.workspaceId), eq(serviceBookings.id, id)))
+      .returning();
+
+    const { workspaceId: _w, createdAt: _c, ...out } = updated;
+    res.json({
+      booking: {
+        ...out,
+        scheduledTime: out.scheduledTime ?? undefined,
+        notes: out.notes ?? undefined,
+        workOrderId: out.workOrderId ?? undefined,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.post('/bookings/:id/convert', requireRole('owner', 'receptionist', 'accountant'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const user = req.authUser!;
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [booking] = await tx
+        .select()
+        .from(serviceBookings)
+        .where(and(eq(serviceBookings.workspaceId, user.workspaceId), eq(serviceBookings.id, id)))
+        .limit(1)
+        .for('update');
+
+      if (!booking) {
+        throw new Error('الحجز أو عرض السعر غير موجود.');
+      }
+      if (booking.status === 'converted') {
+        throw new Error('تم تحويل هذا الحجز إلى كارت صيانة مسبقاً.');
+      }
+      if (booking.status === 'cancelled') {
+        throw new Error('لا يمكن تحويل حجز ملغى إلى كارت صيانة.');
+      }
+
+      const [cust] = await tx
+        .select()
+        .from(customers)
+        .where(and(eq(customers.workspaceId, user.workspaceId), eq(customers.id, booking.customerId)))
+        .limit(1);
+      const [veh] = await tx
+        .select()
+        .from(vehicles)
+        .where(and(eq(vehicles.workspaceId, user.workspaceId), eq(vehicles.id, booking.vehicleId)))
+        .limit(1);
+
+      if (!cust || !veh) {
+        throw new Error('بيانات العميل أو المركبة المرتبطة بالحجز غير موجودة.');
+      }
+
+      const [settingsRow] = await tx
+        .select({ workOrderPrefix: workshopSettings.workOrderPrefix })
+        .from(workshopSettings)
+        .where(eq(workshopSettings.workspaceId, user.workspaceId))
+        .limit(1);
+      const prefix = settingsRow?.workOrderPrefix || 'JC-2026-';
+
+      const existingWos = await tx
+        .select({ id: workOrders.id })
+        .from(workOrders)
+        .where(eq(workOrders.workspaceId, user.workspaceId));
+      const newWoId = `${prefix}${String(existingWos.length + 90).padStart(3, '0')}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+
+      const newWo = {
+        workspaceId: user.workspaceId,
+        id: newWoId,
+        vehicleId: veh.id,
+        customerId: cust.id,
+        customerName: cust.name,
+        vehicleName: `${veh.make} ${veh.model} (${veh.year})`,
+        plateNumber: veh.plateNumber,
+        chassisNumber: veh.chassisNumber,
+        currentMileage: veh.currentMileage,
+        technicianId: 'usr-owner',
+        technicianName: user.displayName,
+        status: 'pending',
+        reportedIssues: booking.requestedServices,
+        inspectionNotes: booking.notes || `محوّل من ${booking.kind === 'quote' ? 'عرض سعر' : 'حجز موعد'} (${booking.id})`,
+        checkInDate: new Date().toISOString().substring(0, 10),
+        estimatedCompletionDate: booking.scheduledDate || null,
+        completionDate: null,
+        services: [],
+        parts: [],
+        laborTotal: 0,
+        partsTotal: 0,
+        estimatedCost: roundMoney(booking.estimatedCost),
+        finalCost: 0,
+        invoiceId: null,
+        createdBy: user.displayName,
+      };
+      await tx.insert(workOrders).values(newWo);
+
+      const [updatedBooking] = await tx
+        .update(serviceBookings)
+        .set({
+          status: 'converted',
+          workOrderId: newWoId,
+        })
+        .where(and(eq(serviceBookings.workspaceId, user.workspaceId), eq(serviceBookings.id, id)))
+        .returning();
+
+      return { booking: updatedBooking, workOrder: newWo };
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'تحويل حجز إلى كارت صيانة',
+      details: `تحويل ${id} إلى كارت الصيانة ${result.workOrder.id}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const { workspaceId: _bw, createdAt: _bc, ...bOut } = result.booking;
+    const { workspaceId: _ww, ...wOut } = result.workOrder;
+
+    res.status(201).json({
+      booking: {
+        ...bOut,
+        scheduledTime: bOut.scheduledTime ?? undefined,
+        notes: bOut.notes ?? undefined,
+        workOrderId: bOut.workOrderId ?? undefined,
+      },
+      workOrder: {
+        ...wOut,
+        inspectionNotes: wOut.inspectionNotes ?? undefined,
+        estimatedCompletionDate: wOut.estimatedCompletionDate ?? undefined,
+        completionDate: wOut.completionDate ?? undefined,
+        invoiceId: wOut.invoiceId ?? undefined,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.delete('/bookings/:id', requireRole('owner', 'receptionist', 'accountant'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const user = req.authUser!;
+
+  try {
+    const deleted = await db
+      .delete(serviceBookings)
+      .where(and(eq(serviceBookings.workspaceId, user.workspaceId), eq(serviceBookings.id, id)))
+      .returning({ id: serviceBookings.id });
+
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'الحجز غير موجود.' });
+      return;
+    }
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
@@ -2747,12 +3439,15 @@ apiRouter.post('/admin/clear-all-data', sensitiveMutationLimiter, requireRole('o
   try {
     await db.transaction(async (tx) => {
       await tx.delete(payments).where(eq(payments.workspaceId, user.workspaceId));
+      await tx.delete(invoiceReturns).where(eq(invoiceReturns.workspaceId, user.workspaceId));
       await tx.delete(invoices).where(eq(invoices.workspaceId, user.workspaceId));
       await tx.delete(workOrders).where(eq(workOrders.workspaceId, user.workspaceId));
+      await tx.delete(supplierPayments).where(eq(supplierPayments.workspaceId, user.workspaceId));
       await tx.delete(purchaseOrders).where(eq(purchaseOrders.workspaceId, user.workspaceId));
       await tx.delete(expenses).where(eq(expenses.workspaceId, user.workspaceId));
       await tx.delete(cashBoxTransfers).where(eq(cashBoxTransfers.workspaceId, user.workspaceId));
       await tx.delete(shiftClosures).where(eq(shiftClosures.workspaceId, user.workspaceId));
+      await tx.delete(serviceBookings).where(eq(serviceBookings.workspaceId, user.workspaceId));
       await tx.delete(vehicles).where(eq(vehicles.workspaceId, user.workspaceId));
       await tx.delete(customers).where(eq(customers.workspaceId, user.workspaceId));
       await tx.delete(parts).where(eq(parts.workspaceId, user.workspaceId));

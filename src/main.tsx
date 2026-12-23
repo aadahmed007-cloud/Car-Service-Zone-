@@ -57,12 +57,14 @@ function renderBootError(rootEl: HTMLElement | null, message: string): void {
   rootEl.replaceChildren(wrapper);
 }
 
-// Recover once automatically if a stale chunk fails to load after a new build
+// Recover cleanly with a 15s cooldown if a stale chunk fails to load after a new build
 window.addEventListener('vite:preloadError', (event) => {
   try {
-    const key = 'csz_preload_reloaded';
-    if (!window.sessionStorage.getItem(key)) {
-      window.sessionStorage.setItem(key, '1');
+    const key = 'csz_preload_reloaded_at';
+    const now = Date.now();
+    const last = Number(window.sessionStorage.getItem(key) || '0');
+    if (!last || now - last > 15000) {
+      window.sessionStorage.setItem(key, String(now));
       event.preventDefault();
       window.location.reload();
     }
@@ -76,12 +78,16 @@ try {
   if (!rootEl) {
     throw new Error('لم يتم العثور على عنصر التشغيل الرئيسي.');
   }
+  rootEl.dataset.cszMounted = '1';
   createRoot(rootEl).render(
     <StrictMode>
       <App />
     </StrictMode>,
   );
 } catch (err) {
+  if (rootEl) {
+    delete rootEl.dataset.cszMounted;
+  }
   const msg = err instanceof Error && err.message ? err.message.slice(0, 220) : 'حدث خطأ أثناء تشغيل الواجهة.';
   renderBootError(rootEl, msg);
 }

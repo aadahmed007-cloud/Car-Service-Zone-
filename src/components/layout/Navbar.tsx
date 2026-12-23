@@ -15,6 +15,11 @@ import {
   Car,
   Users,
   X,
+  Zap,
+  CalendarClock,
+  CreditCard,
+  Wallet,
+  ChevronDown,
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { UserRole } from '../../types';
@@ -22,6 +27,10 @@ import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 interface NavbarProps {
   onOpenNewWorkOrder: () => void;
+  onOpenNewBooking?: () => void;
+  onOpenQuickInvoice?: () => void;
+  onOpenQuickPayment?: () => void;
+  onOpenNewExpense?: () => void;
   onSelectWorkOrder: (id: string) => void;
   onSelectInvoice?: (id: string) => void;
   onSelectCustomer?: (id: string) => void;
@@ -32,6 +41,10 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenNewWorkOrder,
+  onOpenNewBooking,
+  onOpenQuickInvoice,
+  onOpenQuickPayment,
+  onOpenNewExpense,
   onSelectWorkOrder,
   onSelectInvoice,
   onSelectCustomer,
@@ -55,12 +68,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   } = useWorkshop();
 
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showQuickActions, setShowQuickActions] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearchResults, setShowSearchResults] = useState(false);
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const notificationsContainerRef = useRef<HTMLDivElement>(null);
+  const quickActionsContainerRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const safeLogoUrl = sanitizeLogoUrl(settings.logoUrl);
@@ -82,6 +97,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       } else if (e.key === 'Escape') {
         setShowSearchResults(false);
         setShowNotifications(false);
+        setShowQuickActions(false);
       }
     };
 
@@ -92,6 +108,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       }
       if (notificationsContainerRef.current && !notificationsContainerRef.current.contains(target)) {
         setShowNotifications(false);
+      }
+      if (quickActionsContainerRef.current && !quickActionsContainerRef.current.contains(target)) {
+        setShowQuickActions(false);
       }
     };
 
@@ -392,14 +411,93 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
           )}
 
-          {/* Quick Add Work Order Button */}
-          <button
-            type="button"
-            onClick={onOpenNewWorkOrder}
-            className="hidden sm:flex items-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl shadow-lg shadow-orange-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-          >
-            <span>+ كارت صيانة جديد</span>
-          </button>
+          {/* Global Quick Actions Dropdown */}
+          {currentRole !== 'technician' && (
+            <div ref={quickActionsContainerRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowQuickActions((prev) => !prev)}
+                className="flex items-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl shadow-lg shadow-orange-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                title="اختصارات سريعة"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">إجراء سريع</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+
+              {showQuickActions && (
+                <div className="absolute left-0 mt-2 w-56 bg-[#0F172A] border border-slate-700 rounded-2xl shadow-2xl p-1.5 z-50 space-y-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickActions(false);
+                      onOpenNewWorkOrder();
+                    }}
+                    className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                  >
+                    <Wrench className="w-4 h-4 text-orange-400" />
+                    <span>+ كارت صيانة جديد</span>
+                  </button>
+
+                  {onOpenNewBooking && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQuickActions(false);
+                        onOpenNewBooking();
+                      }}
+                      className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <CalendarClock className="w-4 h-4 text-purple-400" />
+                      <span>+ حجز موعد / عرض سعر</span>
+                    </button>
+                  )}
+
+                  {onOpenQuickInvoice && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQuickActions(false);
+                        onOpenQuickInvoice();
+                      }}
+                      className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <Receipt className="w-4 h-4 text-blue-400" />
+                      <span>إصدار فاتورة سريعة</span>
+                    </button>
+                  )}
+
+                  {onOpenQuickPayment && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQuickActions(false);
+                        onOpenQuickPayment();
+                      }}
+                      className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <CreditCard className="w-4 h-4 text-emerald-400" />
+                      <span>تحصيل دفعة من فاتورة</span>
+                    </button>
+                  )}
+
+                  {onOpenNewExpense && (currentRole === 'owner' || currentRole === 'accountant') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowQuickActions(false);
+                        onOpenNewExpense();
+                      }}
+                      className="w-full text-right px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 font-bold flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <Wallet className="w-4 h-4 text-amber-400" />
+                      <span>تسجيل مصروف سريع</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Role Badge */}
           <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-700/60 ${roleLabels[currentRole].bg}`}>

@@ -10,6 +10,7 @@ import { ErrorBoundary } from './components/common/ErrorBoundary';
 // Views
 import { DashboardView } from './components/views/DashboardView';
 import { WorkOrdersView } from './components/views/WorkOrdersView';
+import { BookingsQuotesView } from './components/views/BookingsQuotesView';
 import { InventoryView } from './components/views/InventoryView';
 import { CustomersVehiclesView } from './components/views/CustomersVehiclesView';
 import { InvoicesPaymentsView } from './components/views/InvoicesPaymentsView';
@@ -27,6 +28,7 @@ import { NewVehicleModal } from './components/modals/NewVehicleModal';
 import { NewSupplierModal } from './components/modals/NewSupplierModal';
 import { NewPOModal } from './components/modals/NewPOModal';
 import { InvoiceModal } from './components/modals/InvoiceModal';
+import { QuickActionPickerModal, QuickActionPickerMode } from './components/modals/QuickActionPickerModal';
 
 export const AppContent: React.FC = () => {
   const { authUser, isAuthLoading, authError, currentRole, themeMode, toastError, clearToastError } = useWorkshop();
@@ -44,8 +46,10 @@ export const AppContent: React.FC = () => {
   const [isNewSupplierOpen, setIsNewSupplierOpen] = useState(false);
   const [isNewPOOpen, setIsNewPOOpen] = useState(false);
 
-  // Invoice Modal State
+  // Invoice & Quick Action Modal States
   const [invoiceWorkOrderId, setInvoiceWorkOrderId] = useState<string | null>(null);
+  const [quickActionMode, setQuickActionMode] = useState<QuickActionPickerMode>(null);
+  const [bookingCreateSignal, setBookingCreateSignal] = useState(0);
 
   if (isAuthLoading) {
     return (
@@ -87,6 +91,13 @@ export const AppContent: React.FC = () => {
       <div>
         <Navbar
           onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
+          onOpenNewBooking={() => {
+            setActiveTab('bookings');
+            setBookingCreateSignal((n) => n + 1);
+          }}
+          onOpenQuickInvoice={() => setQuickActionMode('invoice')}
+          onOpenQuickPayment={() => setQuickActionMode('payment')}
+          onOpenNewExpense={() => setIsNewExpenseOpen(true)}
           onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
           onSelectInvoice={(id) => handleOpenInvoice(id)}
           onSelectCustomer={(id) => handleOpenCustomer(id)}
@@ -120,6 +131,14 @@ export const AppContent: React.FC = () => {
               onSelectWorkOrder={setSelectedWorkOrderId}
               onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
               onOpenInvoiceModal={handleOpenInvoiceModalForWO}
+            />
+          )}
+
+          {activeTab === 'bookings' && (
+            <BookingsQuotesView
+              onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+              openCreateSignal={bookingCreateSignal}
+              onConsumeCreateSignal={() => setBookingCreateSignal(0)}
             />
           )}
 
@@ -220,6 +239,12 @@ export const AppContent: React.FC = () => {
         isOpen={!!invoiceWorkOrderId}
         onClose={() => setInvoiceWorkOrderId(null)}
         onInvoiceCreated={() => setActiveTab('invoices')}
+      />
+
+      <QuickActionPickerModal
+        mode={quickActionMode}
+        onClose={() => setQuickActionMode(null)}
+        onSelectWorkOrderForInvoice={handleOpenInvoiceModalForWO}
       />
 
       {/* Global Server Error Toast */}

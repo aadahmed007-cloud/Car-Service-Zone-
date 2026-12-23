@@ -347,6 +347,90 @@ export const shiftClosures = pgTable(
   (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
 );
 
+export const supplierPayments = pgTable(
+  'supplier_payments',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    id: text('id').notNull(),
+    supplierId: text('supplier_id').notNull(),
+    supplierName: text('supplier_name').notNull(),
+    purchaseOrderId: text('purchase_order_id'),
+    amount: doublePrecision('amount').notNull(),
+    paymentMethod: text('payment_method').notNull(),
+    cashBox: text('cash_box').notNull(),
+    paymentDate: text('payment_date').notNull(),
+    notes: text('notes'),
+    paidBy: text('paid_by').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+);
+
+export const invoiceReturns = pgTable(
+  'invoice_returns',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    id: text('id').notNull(),
+    invoiceId: text('invoice_id').notNull(),
+    workOrderId: text('work_order_id'),
+    customerName: text('customer_name').notNull(),
+    plateNumber: text('plate_number').notNull(),
+    returnDate: text('return_date').notNull(),
+    reason: text('reason').notNull(),
+    restockParts: boolean('restock_parts').notNull().default(true),
+    returnedParts: jsonb('returned_parts')
+      .notNull()
+      .$type<
+        Array<{
+          partId: string;
+          partName: string;
+          quantity: number;
+          unitPrice: number;
+          totalAmount: number;
+        }>
+      >(),
+    serviceCreditAmount: doublePrecision('service_credit_amount').notNull().default(0),
+    subtotalCredit: doublePrecision('subtotal_credit').notNull(),
+    taxCredit: doublePrecision('tax_credit').notNull(),
+    totalCredit: doublePrecision('total_credit').notNull(),
+    refundAmount: doublePrecision('refund_amount').notNull().default(0),
+    refundCashBox: text('refund_cash_box'),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+);
+
+export const serviceBookings = pgTable(
+  'service_bookings',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    id: text('id').notNull(),
+    kind: text('kind').notNull().default('appointment'),
+    customerId: text('customer_id').notNull(),
+    customerName: text('customer_name').notNull(),
+    vehicleId: text('vehicle_id').notNull(),
+    vehicleName: text('vehicle_name').notNull(),
+    plateNumber: text('plate_number').notNull(),
+    scheduledDate: text('scheduled_date').notNull(),
+    scheduledTime: text('scheduled_time'),
+    requestedServices: text('requested_services').notNull(),
+    estimatedCost: doublePrecision('estimated_cost').notNull().default(0),
+    notes: text('notes'),
+    status: text('status').notNull().default('scheduled'),
+    workOrderId: text('work_order_id'),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+);
+
 export const notifications = pgTable(
   'notifications',
   {

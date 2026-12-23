@@ -54,6 +54,12 @@ if (isProduction) {
     if (proto === 'http') {
       const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
       const normalizedHost = rawHost.toLowerCase();
+      const hostName = normalizedHost.split(':')[0] || '';
+      const isLoopback = hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]';
+      if (isLoopback || req.path === '/api/health') {
+        next();
+        return;
+      }
       if (normalizedHost && allowedHosts.has(normalizedHost)) {
         res.redirect(301, `https://${rawHost}${req.originalUrl}`);
         return;
@@ -65,8 +71,6 @@ if (isProduction) {
           return;
         }
       }
-      res.status(400).end();
-      return;
     }
     next();
   });
@@ -102,15 +106,16 @@ app.use(
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
-        frameAncestors: isProduction
-          ? ["'self'"]
-          : [
-              "'self'",
-              'https://aistudio.google.com',
-              'https://*.google.com',
-              'https://*.googleusercontent.com',
-              'https://*.run.app',
-            ],
+        frameAncestors:
+          process.env['ALLOW_IFRAME_PREVIEW'] === 'false'
+            ? ["'self'"]
+            : [
+                "'self'",
+                'https://aistudio.google.com',
+                'https://*.google.com',
+                'https://*.googleusercontent.com',
+                'https://*.run.app',
+              ],
         upgradeInsecureRequests: isProduction ? [] : null,
       },
     },
@@ -119,7 +124,7 @@ app.use(
     hsts: isProduction
       ? { maxAge: 31536000, includeSubDomains: true, preload: false }
       : false,
-    frameguard: isProduction ? { action: 'deny' } : false,
+    frameguard: false,
     noSniff: true,
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   }),
@@ -268,9 +273,31 @@ async function verifyRequiredSecurityTables(): Promise<void> {
 async function startServer() {
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir, { dotfiles: 'ignore', index: false }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    app.use(
+      express.static(distDir, {
+        dotfiles: 'ignore',
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+    app.get('*', (req, res) => {
+      // Never return HTML for missing JS/CSS/font/image asset files (prevents white-screen MIME failures)
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json)$/i.test(req.path)
+      ) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(indexHtmlPath);
     });
   } else {
     const { createServer: createViteServer } = await import('vite');

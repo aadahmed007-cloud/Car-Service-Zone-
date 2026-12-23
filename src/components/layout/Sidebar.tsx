@@ -1,6 +1,6 @@
 import React from 'react';
 import { 
-  LayoutDashboard, Wrench, Users, Package, ShoppingBag, 
+  LayoutDashboard, Wrench, CalendarClock, Users, Package, ShoppingBag, 
   Receipt, Wallet, BarChart3, Settings, ShieldAlert, LogOut
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
@@ -12,12 +12,13 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => {
-  const { currentRole, parts, workOrders, invoices, settings, signOutUser, securityAlertCount } = useWorkshop();
+  const { currentRole, parts, workOrders, serviceBookings, invoices, settings, signOutUser, securityAlertCount } = useWorkshop();
   const safeLogoUrl = sanitizeLogoUrl(settings.logoUrl);
 
   // Badges calculation
   const lowStockCount = parts.filter(p => p.status === 'low_stock' || p.status === 'out_of_stock').length;
   const activeWorkOrdersCount = workOrders.filter(w => w.status === 'in_progress' || w.status === 'pending' || w.status === 'waiting_parts').length;
+  const pendingBookingsCount = serviceBookings.filter(b => b.status === 'scheduled' || b.status === 'quoted').length;
   const unpaidInvoicesCount = invoices.filter(i => i.status === 'unpaid' || i.status === 'partial').length;
 
   const navItems = [
@@ -32,6 +33,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab }) => 
       icon: Wrench, 
       badge: activeWorkOrdersCount > 0 ? activeWorkOrdersCount : undefined,
       badgeColor: 'bg-orange-500',
+    },
+    { 
+      id: 'bookings', 
+      label: 'الحجوزات والعروض', 
+      icon: CalendarClock, 
+      badge: pendingBookingsCount > 0 ? pendingBookingsCount : undefined,
+      badgeColor: 'bg-purple-500',
     },
     { 
       id: 'customers', 

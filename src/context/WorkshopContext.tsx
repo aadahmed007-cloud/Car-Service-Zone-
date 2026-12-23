@@ -23,6 +23,10 @@ import {
   PaymentMethod,
   AuthUserProfile,
   AppAccount,
+  BookingKind,
+  ServiceBooking,
+  SupplierPayment,
+  InvoiceReturn,
 } from '../types';
 import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
 import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/authSession';
@@ -88,6 +92,9 @@ interface WorkshopContextType {
   cashBoxes: CashBox[];
   cashBoxTransfers: CashBoxTransfer[];
   shiftClosures: ShiftClosure[];
+  serviceBookings: ServiceBooking[];
+  supplierPayments: SupplierPayment[];
+  invoiceReturns: InvoiceReturn[];
   notifications: NotificationItem[];
   activityLogs: ActivityLog[];
   securityAlertCount: number;
@@ -102,6 +109,21 @@ interface WorkshopContextType {
   removePartFromWorkOrder: (workOrderId: string, workOrderPartId: string) => void;
   convertWorkOrderToInvoice: (workOrderId: string, discount?: number) => Promise<Invoice | null>;
   deleteWorkOrder: (id: string) => void;
+
+  // Bookings & Quotes Actions
+  addServiceBooking: (booking: {
+    kind: BookingKind;
+    customerId: string;
+    vehicleId: string;
+    scheduledDate: string;
+    scheduledTime?: string;
+    requestedServices: string;
+    estimatedCost?: number;
+    notes?: string;
+  }) => Promise<ServiceBooking | null>;
+  updateServiceBooking: (id: string, updates: Partial<ServiceBooking>) => Promise<ServiceBooking | null>;
+  convertBookingToWorkOrder: (id: string) => Promise<{ booking: ServiceBooking; workOrder: WorkOrder } | null>;
+  deleteServiceBooking: (id: string) => Promise<boolean>;
 
   // Customer & Vehicle Actions
   addCustomer: (cust: Omit<Customer, 'id' | 'createdAt'>) => Promise<Customer | null>;
@@ -122,10 +144,31 @@ interface WorkshopContextType {
   deleteSupplier: (id: string) => void;
   addPurchaseOrder: (po: Omit<PurchaseOrder, 'id' | 'status'>) => void;
   receivePurchaseOrder: (poId: string) => void;
+  recordSupplierPayment: (payload: {
+    supplierId: string;
+    purchaseOrderId?: string;
+    amount: number;
+    paymentMethod: PaymentMethod;
+    cashBox: string;
+    paymentDate?: string;
+    notes?: string;
+  }) => Promise<SupplierPayment | null>;
+  deleteSupplierPayment: (id: string) => Promise<boolean>;
 
   // Invoices & Payments
   updateInvoiceDiscount: (invoiceId: string, discount: number) => void;
   recordPayment: (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => Promise<boolean>;
+  createInvoiceReturn: (
+    invoiceId: string,
+    payload: {
+      reason: string;
+      returnDate?: string;
+      restockParts: boolean;
+      returnedParts: Array<{ partId: string; quantity: number }>;
+      serviceCreditAmount: number;
+      refundCashBox?: string;
+    },
+  ) => Promise<{ invoice: Invoice; invoiceReturn: InvoiceReturn } | null>;
   deleteInvoice: (id: string) => void;
 
   // Expenses & Cash Boxes
@@ -203,6 +246,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [cashBoxes, setCashBoxes] = useState<CashBox[]>([]);
   const [cashBoxTransfers, setCashBoxTransfers] = useState<CashBoxTransfer[]>([]);
   const [shiftClosures, setShiftClosures] = useState<ShiftClosure[]>([]);
+  const [serviceBookings, setServiceBookings] = useState<ServiceBooking[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [invoiceReturns, setInvoiceReturns] = useState<InvoiceReturn[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -242,6 +288,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setCashBoxes([]);
     setCashBoxTransfers([]);
     setShiftClosures([]);
+    setServiceBookings([]);
+    setSupplierPayments([]);
+    setInvoiceReturns([]);
     setNotifications([]);
     setActivityLogs([]);
     setUsers([]);
@@ -272,6 +321,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setCashBoxes(d.cashBoxes || []);
     setCashBoxTransfers(d.cashBoxTransfers || []);
     setShiftClosures(d.shiftClosures || []);
+    setServiceBookings(d.serviceBookings || []);
+    setSupplierPayments(d.supplierPayments || []);
+    setInvoiceReturns(d.invoiceReturns || []);
     setNotifications(d.notifications || []);
     setUsers(d.users || []);
     setActivityLogs(d.activityLogs || []);
@@ -820,6 +872,88 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })();
   };
 
+  // ---- Service Bookings & Price Quotes ----
+  const addServiceBooking = async (bookingData: {
+    kind: BookingKind;
+    customerId: string;
+    vehicleId: string;
+    scheduledDate: string;
+    scheduledTime?: string;
+    requestedServices: string;
+    estimatedCost?: number;
+    notes?: string;
+  }): Promise<ServiceBooking | null> => {
+    const res = await requestJson('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: bookingData.kind,
+        customerId: bookingData.customerId,
+        vehicleId: bookingData.vehicleId,
+        scheduledDate: bookingData.scheduledDate,
+        scheduledTime: bookingData.scheduledTime?.trim() || undefined,
+        requestedServices: bookingData.requestedServices.trim(),
+        estimatedCost: Number(bookingData.estimatedCost) || 0,
+        notes: bookingData.notes?.trim() || undefined,
+      }),
+    });
+    if (res?.booking) {
+      await refreshData();
+      return res.booking as ServiceBooking;
+    }
+    return null;
+  };
+
+  const updateServiceBooking = async (
+    id: string,
+    updates: Partial<ServiceBooking>,
+  ): Promise<ServiceBooking | null> => {
+    const payload: Record<string, unknown> = {};
+    if (updates.kind !== undefined) payload.kind = updates.kind;
+    if (updates.scheduledDate !== undefined) payload.scheduledDate = updates.scheduledDate;
+    if (updates.scheduledTime !== undefined) payload.scheduledTime = updates.scheduledTime;
+    if (updates.requestedServices !== undefined) payload.requestedServices = updates.requestedServices;
+    if (updates.estimatedCost !== undefined) payload.estimatedCost = Number(updates.estimatedCost) || 0;
+    if (updates.notes !== undefined) payload.notes = updates.notes;
+    if (updates.status !== undefined) payload.status = updates.status;
+
+    const res = await requestJson(`/api/bookings/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    if (res?.booking) {
+      setServiceBookings((prev) => prev.map((b) => (b.id === id ? (res.booking as ServiceBooking) : b)));
+      return res.booking as ServiceBooking;
+    }
+    return null;
+  };
+
+  const convertBookingToWorkOrder = async (
+    id: string,
+  ): Promise<{ booking: ServiceBooking; workOrder: WorkOrder } | null> => {
+    const res = await requestJson(`/api/bookings/${encodeURIComponent(id)}/convert`, {
+      method: 'POST',
+    });
+    if (res?.booking && res?.workOrder) {
+      await refreshData();
+      return {
+        booking: res.booking as ServiceBooking,
+        workOrder: res.workOrder as WorkOrder,
+      };
+    }
+    return null;
+  };
+
+  const deleteServiceBooking = async (id: string): Promise<boolean> => {
+    const res = await requestJson(`/api/bookings/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res?.ok) {
+      setServiceBookings((prev) => prev.filter((b) => b.id !== id));
+      return true;
+    }
+    return false;
+  };
+
   // ---- Invoices & Payments ----
   const convertWorkOrderToInvoice = async (workOrderId: string, discount = 0): Promise<Invoice | null> => {
     const res = await requestJson(
@@ -867,6 +1001,41 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return true;
     }
     return false;
+  };
+
+  const createInvoiceReturn = async (
+    invoiceId: string,
+    payload: {
+      reason: string;
+      returnDate?: string;
+      restockParts: boolean;
+      returnedParts: Array<{ partId: string; quantity: number }>;
+      serviceCreditAmount: number;
+      refundCashBox?: string;
+    },
+  ): Promise<{ invoice: Invoice; invoiceReturn: InvoiceReturn } | null> => {
+    const res = await requestJson(`/api/invoices/${encodeURIComponent(invoiceId)}/returns`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reason: payload.reason.trim(),
+        returnDate: payload.returnDate || undefined,
+        restockParts: Boolean(payload.restockParts),
+        returnedParts: payload.returnedParts.map((p) => ({
+          partId: p.partId,
+          quantity: Number(p.quantity),
+        })),
+        serviceCreditAmount: Number(payload.serviceCreditAmount) || 0,
+        refundCashBox: payload.refundCashBox || undefined,
+      }),
+    });
+    if (res?.invoice && res?.invoiceReturn) {
+      await refreshData();
+      return {
+        invoice: res.invoice as Invoice,
+        invoiceReturn: res.invoiceReturn as InvoiceReturn,
+      };
+    }
+    return null;
   };
 
   const deleteInvoice = (id: string) => {
@@ -1089,6 +1258,45 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })();
   };
 
+  const recordSupplierPayment = async (payload: {
+    supplierId: string;
+    purchaseOrderId?: string;
+    amount: number;
+    paymentMethod: PaymentMethod;
+    cashBox: string;
+    paymentDate?: string;
+    notes?: string;
+  }): Promise<SupplierPayment | null> => {
+    const res = await requestJson('/api/suppliers/payments', {
+      method: 'POST',
+      body: JSON.stringify({
+        supplierId: payload.supplierId,
+        purchaseOrderId: payload.purchaseOrderId || undefined,
+        amount: Number(payload.amount),
+        paymentMethod: payload.paymentMethod,
+        cashBox: payload.cashBox,
+        paymentDate: payload.paymentDate || undefined,
+        notes: payload.notes?.trim() ? payload.notes.trim() : undefined,
+      }),
+    });
+    if (res?.supplierPayment) {
+      await refreshData();
+      return res.supplierPayment as SupplierPayment;
+    }
+    return null;
+  };
+
+  const deleteSupplierPayment = async (id: string): Promise<boolean> => {
+    const res = await requestJson(`/api/suppliers/payments/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res?.ok) {
+      await refreshData();
+      return true;
+    }
+    return false;
+  };
+
   // ---- Expenses ----
   const addExpense = (expData: Omit<Expense, 'id' | 'paidBy'>) => {
     void (async () => {
@@ -1303,6 +1511,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         cashBoxes,
         cashBoxTransfers,
         shiftClosures,
+        serviceBookings,
+        supplierPayments,
+        invoiceReturns,
         notifications,
         activityLogs,
         securityAlertCount,
@@ -1318,6 +1529,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addPartToWorkOrder,
         removePartFromWorkOrder,
         convertWorkOrderToInvoice,
+        addServiceBooking,
+        updateServiceBooking,
+        convertBookingToWorkOrder,
+        deleteServiceBooking,
         addCustomer,
         updateCustomer,
         deleteCustomer,
@@ -1333,8 +1548,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteSupplier,
         addPurchaseOrder,
         receivePurchaseOrder,
+        recordSupplierPayment,
+        deleteSupplierPayment,
         updateInvoiceDiscount,
         recordPayment,
+        createInvoiceReturn,
         deleteInvoice,
         addExpense,
         deleteExpense,

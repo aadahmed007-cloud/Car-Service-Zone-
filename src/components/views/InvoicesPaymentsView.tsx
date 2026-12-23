@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Receipt, Printer, CheckCircle2, DollarSign, CreditCard, Building,
-  Wallet, FileText, Trash2, MessageCircle, Copy, FileDown, Loader2, History, AlertCircle, Search
+  Wallet, FileText, Trash2, MessageCircle, Copy, FileDown, Loader2, History, AlertCircle, Search,
+  RotateCcw, X, PackageCheck
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import { Invoice, PaymentMethod } from '../../types';
@@ -30,15 +31,18 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
   const {
     invoices,
     payments,
+    invoiceReturns,
     workOrders,
     customers,
     vehicles,
     recordPayment,
+    createInvoiceReturn,
     updateInvoiceDiscount,
     updateWorkOrderStatus,
     deleteInvoice,
     cashBoxes,
     settings,
+    currentRole,
   } = useWorkshop();
 
   const [filterStatus, setFilterStatus] = useState<'all' | 'paid' | 'pending'>('all');
@@ -73,6 +77,17 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printInitialFormat, setPrintInitialFormat] = useState<PrintDocumentFormat>('a4');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  // Partial Return / Credit Note modal state
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+  const [returnPartQtys, setReturnPartQtys] = useState<Record<string, number>>({});
+  const [returnRestock, setReturnRestock] = useState(true);
+  const [returnServiceCredit, setReturnServiceCredit] = useState<string>('');
+  const [returnReason, setReturnReason] = useState<string>('');
+  const [returnDate, setReturnDate] = useState<string>(() => new Date().toISOString().substring(0, 10));
+  const [returnRefundBox, setReturnRefundBox] = useState<string>('');
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
 
   // Confirmation Modal state
   const [confirmConfig, setConfirmConfig] = useState<{
@@ -110,6 +125,176 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     () => (selectedInvoice ? payments.filter((p) => p.invoiceId === selectedInvoice.id) : []),
     [payments, selectedInvoice],
   );
+
+  const invoiceCreditNotes = useMemo(
+    () => (selectedInvoice ? invoiceReturns.filter((r) => r.invoiceId === selectedInvoice.id) : []),
+    [invoiceReturns, selectedInvoice],
+  );
+
+  const returnableParts = useMemo(() => {
+    if (!linkedWorkOrder || !selectedInvoice) return [];
+    const returnedByPart = new Map<string, number>();
+    for (const crn of invoiceCreditNotes) {
+      for (const rp of crn.returnedParts) {
+        returnedByPart.set(rp.partId, (returnedByPart.get(rp.partId) || 0) + rp.quantity);
+      }
+    }
+    const grouped = new Map<string, { partId: string; partName: string; origQty: number; totalPrice: number }>();
+    for (const wp of linkedWorkOrder.parts) {
+      const existing = grouped.get(wp.partId);
+      if (existing) {
+        existing.origQty += wp.quantity;
+        existing.totalPrice += wp.totalPrice;
+      } else {
+        grouped.set(wp.partId, {
+          partId: wp.partId,
+          partName: wp.partName,
+          origQty: wp.quantity,
+          totalPrice: wp.totalPrice,
+        });
+      }
+    }
+    return Array.from(grouped.values())
+      .map((item) => {
+        const alreadyReturned = returnedByPart.get(item.partId) || 0;
+        const maxReturnable = Math.max(0, item.origQty - alreadyReturned);
+        const unitPrice = item.origQty > 0 ? Math.round((item.totalPrice / item.origQty) * 100) / 100 : 0;
+        return {
+          ...item,
+          alreadyReturned,
+          maxReturnable,
+          unitPrice,
+        };
+      })
+      .filter((item) => item.maxReturnable > 0);
+  }, [linkedWorkOrder, selectedInvoice, invoiceCreditNotes]);
+
+  const canIssueReturn =
+    Boolean(selectedInvoice) &&
+    (currentRole === 'owner' || currentRole === 'accountant') &&
+    (selectedInvoice?.subtotal || 0) > 0;
+
+  const openReturnModal = () => {
+    if (!selectedInvoice) return;
+    setReturnPartQtys({});
+    setReturnRestock(true);
+    setReturnServiceCredit('');
+    setReturnReason('');
+    setReturnDate(new Date().toISOString().substring(0, 10));
+    setReturnRefundBox(selectedInvoice.cashBox || cashBoxes[0]?.name || '');
+    setReturnError(null);
+    setIsReturnModalOpen(true);
+  };
+
+  const returnPreview = useMemo(() => {
+    if (!selectedInvoice) {
+      return {
+        partsCredit: 0,
+        serviceCredit: 0,
+        subtotalCredit: 0,
+        newSubtotal: 0,
+        newTax: 0,
+        newTotal: 0,
+        taxCredit: 0,
+        totalCredit: 0,
+        refundNeeded: 0,
+        newRemaining: 0,
+      };
+    }
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const partsCredit = round2(
+      returnableParts.reduce((sum, item) => {
+        const q = Math.min(item.maxReturnable, Math.max(0, returnPartQtys[item.partId] || 0));
+        return sum + q * item.unitPrice;
+      }, 0),
+    );
+    const parsedService = parseFloat(returnServiceCredit);
+    const serviceCredit = Number.isFinite(parsedService) && parsedService > 0 ? round2(parsedService) : 0;
+    const subtotalCredit = round2(partsCredit + serviceCredit);
+    const newSubtotal = round2(Math.max(0, selectedInvoice.subtotal - subtotalCredit));
+    const newDiscount = round2(Math.min(selectedInvoice.discount, newSubtotal));
+    const taxable = round2(newSubtotal - newDiscount);
+    const vatRate = Math.max(0, Math.min(100, settings.vatPercentage || 0));
+    const newTax = round2(taxable * (vatRate / 100));
+    const newTotal = round2(taxable + newTax);
+    const taxCredit = round2(Math.max(0, selectedInvoice.taxAmount - newTax));
+    const totalCredit = round2(Math.max(0, selectedInvoice.totalAmount - newTotal));
+    const refundNeeded = selectedInvoice.paidAmount > newTotal + 0.005 ? round2(selectedInvoice.paidAmount - newTotal) : 0;
+    const effectivePaid = refundNeeded > 0 ? newTotal : selectedInvoice.paidAmount;
+    const newRemaining = round2(Math.max(0, newTotal - effectivePaid));
+    return {
+      partsCredit,
+      serviceCredit,
+      subtotalCredit,
+      newSubtotal,
+      newTax,
+      newTotal,
+      taxCredit,
+      totalCredit,
+      refundNeeded,
+      newRemaining,
+    };
+  }, [selectedInvoice, returnableParts, returnPartQtys, returnServiceCredit, settings.vatPercentage]);
+
+  const handleSubmitReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedInvoice || isSubmittingReturn) return;
+    setReturnError(null);
+
+    if (!returnReason.trim()) {
+      setReturnError('يرجى كتابة سبب المرتجع أو إشعار الخصم.');
+      return;
+    }
+
+    const returnedPartsPayload = returnableParts
+      .map((item) => ({
+        partId: item.partId,
+        quantity: Math.min(item.maxReturnable, Math.max(0, returnPartQtys[item.partId] || 0)),
+      }))
+      .filter((p) => p.quantity > 0);
+
+    if (returnedPartsPayload.length === 0 && returnPreview.serviceCredit <= 0) {
+      setReturnError('يرجى تحديد كمية لقطعة مرتجعة أو إدخال قيمة خصم للخدمة.');
+      return;
+    }
+
+    if (returnPreview.subtotalCredit > selectedInvoice.subtotal + 0.01) {
+      setReturnError('قيمة المرتجع تتجاوز المجموع الفرعي المتاح في الفاتورة.');
+      return;
+    }
+
+    if (returnPreview.refundNeeded > 0) {
+      if (!returnRefundBox) {
+        setReturnError('يرجى اختيار الخزينة لرد الفرق النقدي للعميل.');
+        return;
+      }
+      const box = cashBoxes.find((cb) => cb.name === returnRefundBox);
+      if (box && box.balance + 0.001 < returnPreview.refundNeeded) {
+        setReturnError(`رصيد (${box.name}) غير كافٍ لرد الفرق للعميل (${returnPreview.refundNeeded.toLocaleString('ar-EG')} ${settings.currency}).`);
+        return;
+      }
+    }
+
+    setIsSubmittingReturn(true);
+    try {
+      const outcome = await createInvoiceReturn(selectedInvoice.id, {
+        reason: returnReason.trim(),
+        returnDate,
+        restockParts: returnRestock,
+        returnedParts: returnedPartsPayload,
+        serviceCreditAmount: returnPreview.serviceCredit,
+        refundCashBox: returnPreview.refundNeeded > 0 ? returnRefundBox : undefined,
+      });
+      if (outcome) {
+        setIsReturnModalOpen(false);
+        showToast(
+          `تم إصدار إشعار الخصم (${outcome.invoiceReturn.id}) وتعديل رصيد الفاتورة تلقائياً.`,
+        );
+      }
+    } finally {
+      setIsSubmittingReturn(false);
+    }
+  };
 
   // Sync discount & default payment amount when selected invoice changes or balance updates
   useEffect(() => {
@@ -217,6 +402,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
         customer,
         vehicle,
         payments: invoicePayments,
+        returns: invoiceCreditNotes,
       });
       const result = await exportStandalonePdf(
         html,
@@ -414,14 +600,28 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
 
                 {/* Items Summary Table */}
                 <div className="bg-slate-900/80 p-4 rounded-2xl border border-slate-800 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-300 flex items-center gap-1.5 border-b border-slate-800 pb-2">
-                    <FileText className="w-4 h-4 text-orange-400" /> العمليات والقطع المشمولة بالفاتورة
-                  </h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                    <h4 className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-orange-400" /> العمليات والقطع المشمولة بالفاتورة
+                    </h4>
+                    {canIssueReturn && (
+                      <button
+                        type="button"
+                        onClick={openReturnModal}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 text-[11px] font-bold cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>مرتجع / إشعار خصم</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="space-y-2 divide-y divide-slate-800">
                     {selectedInvoice.itemsSummary.map((item, idx) => (
                       <div key={idx} className="flex items-center justify-between pt-2 text-xs">
-                        <span className="font-medium text-slate-200">{item.description}</span>
-                        <span className="font-bold text-emerald-400">
+                        <span className={`font-medium ${item.amount < 0 ? 'text-rose-300' : 'text-slate-200'}`}>
+                          {item.description}
+                        </span>
+                        <span className={`font-bold tabular-nums ${item.amount < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                           {item.amount.toLocaleString('ar-EG')} {settings.currency}
                         </span>
                       </div>
@@ -658,6 +858,69 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                     </p>
                   )}
                 </div>
+
+                {/* Credit Notes & Partial Returns History */}
+                {invoiceCreditNotes.length > 0 && (
+                  <div className="bg-slate-900/80 p-4 rounded-2xl border border-rose-500/30 space-y-3">
+                    <h4 className="text-xs font-bold text-rose-200 flex items-center justify-between border-b border-slate-800 pb-2">
+                      <span className="flex items-center gap-1.5">
+                        <RotateCcw className="w-4 h-4 text-rose-400" /> إشعارات الخصم والمرتجعات ({invoiceCreditNotes.length})
+                      </span>
+                      <span className="text-[11px] font-bold text-rose-400 tabular-nums">
+                        إجمالي المخصوم:{' '}
+                        {invoiceCreditNotes.reduce((s, r) => s + r.totalCredit, 0).toLocaleString('ar-EG')} {settings.currency}
+                      </span>
+                    </h4>
+
+                    <div className="space-y-2.5">
+                      {invoiceCreditNotes.map((ret) => (
+                        <div key={ret.id} className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-xs space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-rose-400">{ret.id}</span>
+                              <span className="text-slate-400 tabular-nums">{ret.returnDate}</span>
+                              {ret.returnedParts.length > 0 && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    ret.restockParts
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {ret.restockParts ? 'تم رد القطع للمخزون' : 'بدون رد للمخزون'}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-extrabold text-rose-400 tabular-nums">
+                              -{ret.totalCredit.toLocaleString('ar-EG')} {settings.currency}
+                            </span>
+                          </div>
+
+                          <p className="text-slate-200 font-medium">السبب: {ret.reason}</p>
+
+                          {ret.returnedParts.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {ret.returnedParts.map((rp, i) => (
+                                <span
+                                  key={i}
+                                  className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300"
+                                >
+                                  {rp.partName} × {rp.quantity} ({rp.totalAmount.toLocaleString('ar-EG')} {settings.currency})
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {ret.refundAmount > 0 && (
+                            <p className="text-[11px] text-amber-300 font-bold">
+                              تم رد فرق نقدي للعميل: {ret.refundAmount.toLocaleString('ar-EG')} {settings.currency} من خزينة ({ret.refundCashBox})
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-12 text-center text-xs text-slate-500">
@@ -787,6 +1050,234 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
           onConfirmPrint={handleConfirmPrint}
           initialFormat={printInitialFormat}
         />
+      )}
+
+      {/* Partial Return / Credit Note Modal */}
+      {isReturnModalOpen && selectedInvoice && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0F172A] border border-slate-800 rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between p-5 border-b border-slate-800 bg-slate-900/70">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-white text-sm">إصدار إشعار خصم ومرتجع جزئي ({selectedInvoice.id})</h3>
+                  <p className="text-[11px] text-slate-400">
+                    إرجاع قطع للمخزون أو خصم خدمة مع إعادة احتساب الضريبة والرصيد تلقائياً
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsReturnModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReturn} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              {returnableParts.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-slate-200 flex items-center gap-1.5">
+                      <PackageCheck className="w-4 h-4 text-orange-400" /> قطع الغيار القابلة للإرجاع
+                    </label>
+                    <label className="flex items-center gap-2 text-[11px] font-bold text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={returnRestock}
+                        onChange={(e) => setReturnRestock(e.target.checked)}
+                        className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-0"
+                      />
+                      <span>إعادة الكميات المرتجعة إلى المخزون</span>
+                    </label>
+                  </div>
+
+                  <div className="space-y-2 bg-slate-900/90 border border-slate-800 rounded-2xl p-3">
+                    {returnableParts.map((item) => {
+                      const currentQty = returnPartQtys[item.partId] || 0;
+                      return (
+                        <div
+                          key={item.partId}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 last:pb-0 border-b last:border-b-0 border-slate-800"
+                        >
+                          <div>
+                            <div className="font-bold text-white">{item.partName}</div>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              سعر القطعة: {item.unitPrice.toLocaleString('ar-EG')} {settings.currency} · متاح للإرجاع:{' '}
+                              {item.maxReturnable}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReturnPartQtys((prev) => ({
+                                  ...prev,
+                                  [item.partId]: Math.max(0, (prev[item.partId] || 0) - 1),
+                                }))
+                              }
+                              className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min={0}
+                              max={item.maxReturnable}
+                              value={currentQty}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(item.maxReturnable, parseInt(e.target.value, 10) || 0));
+                                setReturnPartQtys((prev) => ({ ...prev, [item.partId]: val }));
+                              }}
+                              className="w-14 bg-slate-950 border border-slate-700 rounded-lg py-1 text-center font-extrabold text-white tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReturnPartQtys((prev) => ({
+                                  ...prev,
+                                  [item.partId]: Math.min(item.maxReturnable, (prev[item.partId] || 0) + 1),
+                                }))
+                              }
+                              className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer"
+                            >
+                              +
+                            </button>
+                            <span className="w-24 text-left font-bold text-rose-400 tabular-nums">
+                              {(currentQty * item.unitPrice).toLocaleString('ar-EG')} {settings.currency}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1.5">
+                    مبلغ إشعار خصم خدمة / تسوية (قبل الضريبة)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={returnServiceCredit}
+                    onChange={(e) => setReturnServiceCredit(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-white font-extrabold tabular-nums focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1.5">تاريخ الإشعار</label>
+                  <input
+                    type="date"
+                    value={returnDate}
+                    onChange={(e) => setReturnDate(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-white tabular-nums focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-300 mb-1.5">سبب المرتجع / إشعار الخصم *</label>
+                <input
+                  type="text"
+                  required
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  placeholder="مثال: إرجاع قطعة غير مطابقة أو تسوية خصم مصنعية..."
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-white focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Automatic balance impact preview */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2">
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>قيمة الخصم قبل الضريبة:</span>
+                  <span className="font-bold text-rose-400 tabular-nums">
+                    -{returnPreview.subtotalCredit.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>الضريبة المستردة ({settings.vatPercentage}%):</span>
+                  <span className="font-bold text-rose-400 tabular-nums">
+                    -{returnPreview.taxCredit.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-white font-extrabold border-t border-slate-800 pt-2">
+                  <span>إجمالي إشعار الخصم:</span>
+                  <span className="text-rose-400 tabular-nums">
+                    -{returnPreview.totalCredit.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>صافي الفاتورة الجديد:</span>
+                  <span className="font-extrabold text-emerald-400 tabular-nums">
+                    {returnPreview.newTotal.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-300">
+                  <span>المتبقي الجديد على العميل:</span>
+                  <span className="font-extrabold text-amber-300 tabular-nums">
+                    {returnPreview.newRemaining.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+              </div>
+
+              {returnPreview.refundNeeded > 0 && (
+                <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 space-y-2.5">
+                  <div className="font-extrabold text-amber-300">
+                    مبلغ مستحق الرد نقدياً للعميل: {returnPreview.refundNeeded.toLocaleString('ar-EG')} {settings.currency}
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    لأن المدفوع مسبقاً يتجاوز صافي الفاتورة الجديد، يرجى تحديد الخزينة التي سيتم رد الفرق منها:
+                  </p>
+                  <select
+                    value={returnRefundBox}
+                    onChange={(e) => setReturnRefundBox(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold"
+                  >
+                    {cashBoxes.map((cb) => (
+                      <option key={cb.id} value={cb.name}>
+                        {cb.name} — الرصيد المتاح: {cb.balance.toLocaleString('ar-EG')} {settings.currency}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {returnError && (
+                <div className="bg-rose-500/15 border border-rose-500/40 text-rose-300 px-3.5 py-2.5 rounded-xl font-bold">
+                  {returnError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsReturnModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingReturn}
+                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-extrabold cursor-pointer shadow-lg shadow-rose-600/20"
+                >
+                  {isSubmittingReturn ? 'جاري التنفيذ...' : 'اعتماد إشعار الخصم وتعديل الرصيد'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </>
   );

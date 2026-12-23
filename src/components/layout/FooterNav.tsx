@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  LayoutDashboard, Wrench, Users, Package, ShoppingBag,
+  LayoutDashboard, Wrench, CalendarClock, Users, Package, ShoppingBag,
   Receipt, Wallet, BarChart3, Settings
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
@@ -16,6 +16,7 @@ export const FooterNav: React.FC<FooterNavProps> = ({ activeTab, setActiveTab })
   const tabs = [
     { id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard },
     { id: 'workorders', label: 'الخدمات', icon: Wrench },
+    { id: 'bookings', label: 'الحجوزات', icon: CalendarClock },
     { id: 'customers', label: 'العملاء', icon: Users },
     { id: 'inventory', label: 'المخزون', icon: Package },
     { id: 'suppliers', label: 'الموردون', icon: ShoppingBag },

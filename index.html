@@ -4,13 +4,54 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Car Service Zone | نظام إدارة ومحاسبة ورشة الصيانة</title>
+    <meta name="description" content="Comprehensive Arabic RTL car repair workshop management and accounting system including work orders, inventory, invoicing, expenses, reports, and role-based permissions." />
+    <meta property="og:title" content="Car Service Zone | نظام إدارة ومحاسبة ورشة الصيانة" />
+    <meta property="og:description" content="Comprehensive Arabic RTL car repair workshop management and accounting system including work orders, inventory, invoicing, expenses, reports, and role-based permissions." />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background-color: #020617;
+        color: #f8fafc;
+        font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+      }
+      .csz-boot-shell {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background-color: #020617;
+        color: #cbd5e1;
+        text-align: center;
+        padding: 24px;
+      }
+      .csz-boot-spinner {
+        width: 34px;
+        height: 34px;
+        border-radius: 9999px;
+        border: 3px solid rgba(249, 115, 22, 0.25);
+        border-top-color: #f97316;
+        animation: cszBootSpin 0.85s linear infinite;
+      }
+      @keyframes cszBootSpin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
   </head>
-  <body class="bg-[#0B132B] text-slate-100 font-['Cairo',sans-serif] antialiased selection:bg-orange-500 selection:text-white">
-    <div id="root"></div>
+  <body class="bg-[#020617] text-slate-100 font-['Cairo',sans-serif] antialiased selection:bg-orange-500 selection:text-white">
+    <div id="root">
+      <div class="csz-boot-shell">
+        <div class="csz-boot-spinner" aria-hidden="true"></div>
+        <div style="font-size:14px;font-weight:700;">جاري تحميل نظام Car Service Zone...</div>
+      </div>
+    </div>
+    <script src="/boot-guard.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

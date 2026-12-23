@@ -242,6 +242,67 @@ export interface ShiftClosure {
   closedBy: string;
 }
 
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  purchaseOrderId?: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  cashBox: string;
+  paymentDate: string;
+  notes?: string;
+  paidBy: string;
+}
+
+export interface InvoiceReturnItem {
+  partId: string;
+  partName: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+}
+
+export interface InvoiceReturn {
+  id: string;
+  invoiceId: string;
+  workOrderId?: string;
+  customerName: string;
+  plateNumber: string;
+  returnDate: string;
+  reason: string;
+  restockParts: boolean;
+  returnedParts: InvoiceReturnItem[];
+  serviceCreditAmount: number;
+  subtotalCredit: number;
+  taxCredit: number;
+  totalCredit: number;
+  refundAmount: number;
+  refundCashBox?: string;
+  createdBy: string;
+}
+
+export type BookingKind = 'appointment' | 'quote';
+export type BookingStatus = 'scheduled' | 'quoted' | 'converted' | 'cancelled';
+
+export interface ServiceBooking {
+  id: string;
+  kind: BookingKind;
+  customerId: string;
+  customerName: string;
+  vehicleId: string;
+  vehicleName: string;
+  plateNumber: string;
+  scheduledDate: string;
+  scheduledTime?: string;
+  requestedServices: string;
+  estimatedCost: number;
+  notes?: string;
+  status: BookingStatus;
+  workOrderId?: string;
+  createdBy: string;
+}
+
 export interface WorkshopSettings {
   name: string;
   tagline: string;

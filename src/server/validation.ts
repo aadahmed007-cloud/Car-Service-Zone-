@@ -274,6 +274,75 @@ export const shiftClosureCreateSchema = z
   })
   .strict();
 
+export const supplierPaymentCreateSchema = z
+  .object({
+    supplierId: safeId,
+    purchaseOrderId: safeId.optional(),
+    amount: z.number().finite().positive().max(100_000_000),
+    paymentMethod: z.enum(PAYMENT_METHODS),
+    cashBox: nonEmptyText(120),
+    paymentDate: safeDate.optional(),
+    notes: safeText(500).optional(),
+  })
+  .strict();
+
+export const invoiceReturnCreateSchema = z
+  .object({
+    reason: nonEmptyText(400),
+    returnDate: safeDate.optional(),
+    restockParts: z.boolean().optional().default(true),
+    returnedParts: z
+      .array(
+        z
+          .object({
+            partId: safeId,
+            quantity: z.number().int().min(1).max(1000),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional()
+      .default([]),
+    serviceCreditAmount: money.optional().default(0),
+    refundCashBox: nonEmptyText(120).optional(),
+  })
+  .strict();
+
+export const BOOKING_KINDS = ['appointment', 'quote'] as const;
+export const BOOKING_MUTABLE_STATUSES = ['scheduled', 'quoted', 'cancelled'] as const;
+
+export const serviceBookingCreateSchema = z
+  .object({
+    kind: z.enum(BOOKING_KINDS).default('appointment'),
+    customerId: safeId,
+    vehicleId: safeId,
+    scheduledDate: safeDate,
+    scheduledTime: z
+      .string()
+      .trim()
+      .regex(/^\d{2}:\d{2}$/)
+      .optional(),
+    requestedServices: nonEmptyText(1000),
+    estimatedCost: z.number().finite().min(0).max(100_000_000).optional().default(0),
+    notes: safeText(1000).optional(),
+  })
+  .strict();
+
+export const serviceBookingUpdateSchema = z
+  .object({
+    scheduledDate: safeDate.optional(),
+    scheduledTime: z
+      .string()
+      .trim()
+      .regex(/^\d{2}:\d{2}$/)
+      .optional(),
+    requestedServices: nonEmptyText(1000).optional(),
+    estimatedCost: z.number().finite().min(0).max(100_000_000).optional(),
+    notes: safeText(1000).optional(),
+    status: z.enum(BOOKING_MUTABLE_STATUSES).optional(),
+  })
+  .strict();
+
 export const staffCreateSchema = z
   .object({
     name: nonEmptyText(120),

@@ -70,10 +70,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
     return (
       <div
-        className="min-h-[60vh] w-full bg-[#020617] text-slate-100 flex items-center justify-center p-6 font-cairo"
+        className="min-h-[60vh] w-full flex items-center justify-center p-6 font-cairo"
+        style={{ backgroundColor: '#020617', color: '#f8fafc' }}
         dir="rtl"
       >
-        <div className="w-full max-w-md bg-[#0F172A] border border-red-500/30 rounded-3xl p-7 shadow-2xl space-y-5 text-center">
+        <div
+          className="w-full max-w-md border border-red-500/30 rounded-3xl p-7 shadow-2xl space-y-5 text-center"
+          style={{ backgroundColor: '#0f172a', color: '#f8fafc' }}
+        >
           <div className="mx-auto w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center">
             <AlertTriangle className="w-7 h-7 text-red-400" />
           </div>
