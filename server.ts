@@ -224,6 +224,7 @@ app.use('/api', apiLimiter);
 
 // Tighter body size limits per route
 app.use('/api/backup/import', express.json({ limit: '10mb' }));
+app.use('/api/backup/preview', express.json({ limit: '10mb' }));
 app.use('/api/upload/logo', express.json({ limit: '4mb' }));
 app.use('/api', express.json({ limit: '2mb' }));
 

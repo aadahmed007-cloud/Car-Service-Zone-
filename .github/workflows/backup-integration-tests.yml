@@ -1,0 +1,120 @@
+name: Car Service Zone - Backup Integration Tests
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'src/server/backupService.ts'
+      - 'src/server/backupValidation.ts'
+      - 'src/types/backup.ts'
+      - 'src/server/apiRouter.ts'
+      - 'src/server/validation.ts'
+      - 'src/db/**'
+      - 'server.ts'
+      - 'tests/backup/**'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/backup-integration-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backup-integration-tests:
+    name: Backup & Restore Verification (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: csz_backup_ci_ephemeral
+          POSTGRES_USER: csz_ci_test_user
+          POSTGRES_PASSWORD: csz_ci_test_password_ephemeral
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U csz_ci_test_user -d csz_backup_ci_ephemeral"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install exact locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Wait for disposable PostgreSQL container readiness
+        env:
+          TEST_PG_HOST: 127.0.0.1
+          TEST_PG_PORT: 5432
+          TEST_PG_DB_NAME: csz_backup_ci_ephemeral
+          TEST_PG_USER: csz_ci_test_user
+          TEST_PG_PASSWORD: csz_ci_test_password_ephemeral
+        run: |
+          node --input-type=module -e '
+            import pg from "pg";
+            const maxAttempts = 20;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              const client = new pg.Client({
+                host: process.env.TEST_PG_HOST,
+                port: Number(process.env.TEST_PG_PORT),
+                database: process.env.TEST_PG_DB_NAME,
+                user: process.env.TEST_PG_USER,
+                password: process.env.TEST_PG_PASSWORD,
+              });
+              try {
+                await client.connect();
+                await client.query("SELECT 1");
+                await client.end();
+                console.log(`PostgreSQL test container ready (attempt ${attempt}).`);
+                process.exit(0);
+              } catch (err) {
+                await client.end().catch(() => {});
+                if (attempt === maxAttempts) {
+                  console.error("PostgreSQL test container failed to become ready:", err);
+                  process.exit(1);
+                }
+                await new Promise((r) => setTimeout(r, 1500));
+              }
+            }
+          '
+
+      - name: Initialize schema on disposable PostgreSQL container only
+        env:
+          SQL_HOST: 127.0.0.1
+          SQL_DB_NAME: csz_backup_ci_ephemeral
+          SQL_ADMIN_USER: csz_ci_test_user
+          SQL_ADMIN_PASSWORD: csz_ci_test_password_ephemeral
+          SQL_SSL: 'false'
+        run: bunx drizzle-kit push --config=src/db/drizzle.config.ts --force
+
+      - name: TypeScript typecheck
+        run: bun run lint
+
+      - name: Production web build
+        run: bun run build
+
+      - name: Run backup validation & limit unit tests
+        run: bun run test:backup:unit
+
+      - name: Run full PostgreSQL backup & restore integration tests
+        env:
+          BACKUP_TEST_ISOLATED_DB_CONFIRM: 'yes'
+          BACKUP_TEST_REQUIRE_PREINITIALIZED_SCHEMA: 'yes'
+          TEST_DATABASE_URL: postgres://csz_ci_test_user:csz_ci_test_password_ephemeral@127.0.0.1:5432/csz_backup_ci_ephemeral
+        run: bun run test:backup

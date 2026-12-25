@@ -39,7 +39,6 @@ import {
   adminUserCreateSchema,
   adminUserUpdateSchema,
   appUserRoleUpdateSchema,
-  backupImportSchema,
   cashBoxTransferCreateSchema,
   convertInvoiceSchema,
   customerCreateSchema,
@@ -78,6 +77,14 @@ import {
   normalizeUsername,
   revokeAllUserSessions,
 } from './passwordAuth.ts';
+import {
+  BackupHttpError,
+  createPreRestoreSnapshot,
+  exportWorkspaceBackup,
+  normalizeRestoreRequestBody,
+  restoreWorkspaceBackup,
+  validateAndPreviewBackup,
+} from './backupService.ts';
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'storage', 'uploads');
 
@@ -3229,207 +3236,88 @@ apiRouter.post('/notifications/mark-all-read', async (req: AuthRequest, res) => 
   }
 });
 
-// ---- BACKUP EXPORT / IMPORT (OWNER ONLY) ----
+// ---- BACKUP EXPORT / PREVIEW / PRE-RESTORE / RESTORE (OWNER ONLY) ----
 apiRouter.get('/backup/export', sensitiveMutationLimiter, requireRole('owner'), async (req: AuthRequest, res) => {
   const user = req.authUser!;
   try {
-    const data = await getWorkspaceBootstrap(user.workspaceId, true);
+    const backup = await exportWorkspaceBackup(db, user.workspaceId);
     await logSecurityEvent({
       workspaceId: user.workspaceId,
       userId: user.id,
       userName: user.displayName,
       action: 'تصدير نسخة احتياطية',
-      details: 'تم تصدير نسخة احتياطية كاملة من قاعدة البيانات',
+      details: `تم تصدير نسخة احتياطية كاملة (الإصدار ${backup.metadata.backupVersion}) تحتوي على ${backup.metadata.recordCounts.customers} عميل و ${backup.metadata.recordCounts.workOrders} أمر شغل و ${backup.metadata.recordCounts.invoices} فاتورة`,
       severity: 'info',
       ipAddress: getClientIp(req),
     });
-    res.json({
-      appName: 'CSZ Auto Workshop System',
-      version: '2.0.0',
-      exportedAt: new Date().toISOString(),
-      ...data,
-    });
+    res.json(backup);
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });
 
-apiRouter.post('/backup/import', sensitiveMutationLimiter, requireRole('owner'), async (req: AuthRequest, res) => {
-  const input = parseBody(backupImportSchema, req.body, res);
-  if (!input) return;
+apiRouter.post('/backup/preview', sensitiveMutationLimiter, requireRole('owner'), async (req: AuthRequest, res) => {
   const user = req.authUser!;
   try {
-    await db.transaction(async (tx) => {
-      if (input.settings) {
-        const [existing] = await tx
-          .select()
-          .from(workshopSettings)
-          .where(eq(workshopSettings.workspaceId, user.workspaceId))
-          .limit(1);
-        if (existing) {
-          await tx
-            .update(workshopSettings)
-            .set({
-              name: input.settings.name ?? existing.name,
-              tagline: input.settings.tagline ?? existing.tagline,
-              phone: input.settings.phone ?? existing.phone,
-              email: input.settings.email ?? existing.email,
-              address: input.settings.address ?? existing.address,
-              vatNumber: input.settings.vatNumber ?? existing.vatNumber,
-              vatPercentage: input.settings.vatPercentage ?? existing.vatPercentage,
-              currency: input.settings.currency ?? existing.currency,
-              invoicePrefix: input.settings.invoicePrefix ?? existing.invoicePrefix,
-              workOrderPrefix: input.settings.workOrderPrefix ?? existing.workOrderPrefix,
-              footerNote: input.settings.footerNote ?? existing.footerNote,
-              logoUrl: input.settings.logoUrl !== undefined ? input.settings.logoUrl : existing.logoUrl,
-              updatedAt: new Date(),
-            })
-            .where(eq(workshopSettings.workspaceId, user.workspaceId));
-        }
-      }
-      if (input.customers) {
-        for (const c of input.customers) {
-          await tx
-            .insert(customers)
-            .values({
-              workspaceId: user.workspaceId,
-              id: c.id,
-              name: c.name,
-              phone: c.phone,
-              email: c.email ?? null,
-              address: c.address ?? null,
-              notes: c.notes ?? null,
-              createdAt: c.createdAt,
-            })
-            .onConflictDoUpdate({
-              target: [customers.workspaceId, customers.id],
-              set: {
-                name: c.name,
-                phone: c.phone,
-                email: c.email ?? null,
-                address: c.address ?? null,
-                notes: c.notes ?? null,
-              },
-            });
-        }
-      }
-      if (input.vehicles) {
-        for (const v of input.vehicles) {
-          await tx
-            .insert(vehicles)
-            .values({ workspaceId: user.workspaceId, ...v })
-            .onConflictDoUpdate({
-              target: [vehicles.workspaceId, vehicles.id],
-              set: {
-                customerName: v.customerName,
-                plateNumber: v.plateNumber,
-                make: v.make,
-                model: v.model,
-                year: v.year,
-                chassisNumber: v.chassisNumber,
-                color: v.color,
-                currentMileage: v.currentMileage,
-              },
-            });
-        }
-      }
-      if (input.suppliers) {
-        for (const s of input.suppliers) {
-          await tx
-            .insert(suppliers)
-            .values({
-              workspaceId: user.workspaceId,
-              id: s.id,
-              name: s.name,
-              phone: s.phone,
-              email: s.email ?? null,
-              address: s.address ?? null,
-              totalOrders: s.totalOrders,
-            })
-            .onConflictDoUpdate({
-              target: [suppliers.workspaceId, suppliers.id],
-              set: {
-                name: s.name,
-                phone: s.phone,
-                email: s.email ?? null,
-                address: s.address ?? null,
-              },
-            });
-        }
-      }
-      if (input.parts) {
-        for (const p of input.parts) {
-          await tx
-            .insert(parts)
-            .values({
-              workspaceId: user.workspaceId,
-              id: p.id,
-              sku: p.sku,
-              name: p.name,
-              category: p.category,
-              quantityInStock: p.quantityInStock,
-              reorderLevel: p.reorderLevel,
-              purchasePrice: roundMoney(p.purchasePrice),
-              salePrice: roundMoney(p.salePrice),
-              supplierId: p.supplierId ?? null,
-              supplierName: p.supplierName ?? null,
-              status: recalculateStockStatus(p.quantityInStock, p.reorderLevel),
-            })
-            .onConflictDoUpdate({
-              target: [parts.workspaceId, parts.id],
-              set: {
-                name: p.name,
-                quantityInStock: p.quantityInStock,
-                reorderLevel: p.reorderLevel,
-                purchasePrice: roundMoney(p.purchasePrice),
-                salePrice: roundMoney(p.salePrice),
-                status: recalculateStockStatus(p.quantityInStock, p.reorderLevel),
-              },
-            });
-        }
-      }
-      if (input.cashBoxes) {
-        for (const cb of input.cashBoxes) {
-          await tx
-            .insert(cashBoxes)
-            .values({ workspaceId: user.workspaceId, id: cb.id, name: cb.name, balance: roundMoney(cb.balance) })
-            .onConflictDoUpdate({
-              target: [cashBoxes.workspaceId, cashBoxes.id],
-              set: { name: cb.name, balance: roundMoney(cb.balance) },
-            });
-        }
-      }
-      if (input.expenses) {
-        for (const e of input.expenses) {
-          await tx
-            .insert(expenses)
-            .values({
-              workspaceId: user.workspaceId,
-              id: e.id,
-              category: e.category,
-              amount: roundMoney(e.amount),
-              expenseDate: e.expenseDate,
-              description: e.description,
-              cashBox: e.cashBox,
-              paidBy: e.paidBy,
-            })
-            .onConflictDoNothing();
-        }
-      }
-    });
+    const rawPayload =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body) && 'backup' in req.body
+        ? (req.body as { backup: unknown }).backup
+        : req.body;
+    const preview = await validateAndPreviewBackup(db, user.workspaceId, rawPayload);
+    res.json(preview);
+  } catch (err) {
+    if (err instanceof BackupHttpError) {
+      res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+      return;
+    }
+    res.status(500).json({ error: sanitizeHttpError(err, 'تعذّر فحص ملف النسخة الاحتياطية.') });
+  }
+});
 
+apiRouter.post('/backup/pre-restore-backup', sensitiveMutationLimiter, requireRole('owner'), async (req: AuthRequest, res) => {
+  const user = req.authUser!;
+  try {
+    const snapshot = await createPreRestoreSnapshot(db, user.workspaceId, user.id);
     await logSecurityEvent({
       workspaceId: user.workspaceId,
       userId: user.id,
       userName: user.displayName,
-      action: 'استعادة نسخة احتياطية',
-      details: 'تم استيراد نسخة احتياطية موثّقة البنية إلى قاعدة البيانات',
-      severity: 'warning',
+      action: 'إنشاء نسخة أمان قبل الاستعادة',
+      details: `تم إنشاء وتوثيق نسخة أمان مسبقة (Checksum: ${snapshot.checksum.slice(0, 12)}...) قبل تنفيذ الاستبدال`,
+      severity: 'info',
       ipAddress: getClientIp(req),
     });
-
-    res.json({ ok: true });
+    res.json(snapshot);
   } catch (err) {
+    if (err instanceof BackupHttpError) {
+      res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+      return;
+    }
+    res.status(500).json({ error: sanitizeHttpError(err, 'تعذّر إنشاء نسخة الأمان المسبقة.') });
+  }
+});
+
+apiRouter.post('/backup/import', sensitiveMutationLimiter, requireRole('owner'), async (req: AuthRequest, res) => {
+  const user = req.authUser!;
+  try {
+    const normalized = normalizeRestoreRequestBody(req.body);
+    const result = await restoreWorkspaceBackup(db, {
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userDisplayName: user.displayName,
+      ipAddress: getClientIp(req),
+      rawPayload: normalized.rawPayload,
+      mode: normalized.mode,
+      preRestoreToken: normalized.preRestoreToken,
+      confirmReplace: normalized.confirmReplace,
+      confirmationPhrase: normalized.confirmationPhrase,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof BackupHttpError) {
+      res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err, 'تعذّر استيراد النسخة الاحتياطية.') });
   }
 });

@@ -28,6 +28,13 @@ import {
   SupplierPayment,
   InvoiceReturn,
 } from '../types';
+import type {
+  BackupPreviewResult,
+  BackupRestoreMode,
+  BackupRestoreResult,
+  BackupV2Document,
+  PreRestoreSnapshotResponse,
+} from '../types/backup';
 import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
 import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/authSession';
 
@@ -198,6 +205,29 @@ interface WorkshopContextType {
   markAllNotificationsRead: () => void;
   clearAllDemoData: () => Promise<boolean>;
   exportDatabase: () => Promise<boolean>;
+  exportFullBackup: () => Promise<{
+    ok: boolean;
+    backup?: BackupV2Document;
+    notes?: string[];
+    error?: string;
+  }>;
+  previewBackup: (jsonData: unknown) => Promise<{
+    ok: boolean;
+    preview?: BackupPreviewResult;
+    error?: string;
+  }>;
+  createPreRestoreBackup: () => Promise<{
+    ok: boolean;
+    snapshot?: PreRestoreSnapshotResponse;
+    error?: string;
+  }>;
+  restoreBackup: (params: {
+    backup: unknown;
+    mode: BackupRestoreMode;
+    preRestoreToken?: string;
+    confirmReplace?: boolean;
+    confirmationPhrase?: string;
+  }) => Promise<{ ok: boolean; result?: BackupRestoreResult; error?: string }>;
   importDatabase: (jsonData: unknown) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -1431,39 +1461,129 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return false;
   };
 
-  const exportDatabase = async (): Promise<boolean> => {
-    const backup = await requestJson('/api/backup/export');
-    if (!backup) return false;
-    const jsonString = JSON.stringify(backup, null, 2);
-    const blob = new Blob([jsonString], { type: 'application/json' });
+  const downloadJsonObject = (obj: unknown, filename: string) => {
+    const jsonString = JSON.stringify(obj, null, 2);
+    const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const dateStr = new Date().toISOString().substring(0, 10);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `workshop_db_backup_${dateStr}.json`;
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    return true;
   };
 
-  const importDatabase = async (jsonData: unknown): Promise<{ ok: boolean; error?: string }> => {
+  const exportFullBackup = async (): Promise<{
+    ok: boolean;
+    backup?: BackupV2Document;
+    notes?: string[];
+    error?: string;
+  }> => {
     try {
-      const res = await authFetch('/api/backup/import', {
+      const res = await authFetch('/api/backup/export');
+      if (!res.ok) {
+        const msg = await parseApiError(res);
+        showError(msg);
+        return { ok: false, error: msg };
+      }
+      const backup = (await res.json()) as BackupV2Document;
+      const dateStr = new Date().toISOString().substring(0, 10);
+      downloadJsonObject(backup, `csz_backup_v2_${dateStr}.json`);
+      await refreshData();
+      return { ok: true, backup, notes: backup.metadata?.notes || [] };
+    } catch {
+      const msg = 'تعذّر تصدير النسخة الاحتياطية من الخادم.';
+      showError(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const exportDatabase = async (): Promise<boolean> => {
+    const res = await exportFullBackup();
+    return res.ok;
+  };
+
+  const previewBackup = async (
+    jsonData: unknown,
+  ): Promise<{ ok: boolean; preview?: BackupPreviewResult; error?: string }> => {
+    try {
+      const res = await authFetch('/api/backup/preview', {
         method: 'POST',
-        body: JSON.stringify(jsonData),
+        body: JSON.stringify({ backup: jsonData }),
       });
       if (!res.ok) {
         const msg = await parseApiError(res);
         showError(msg);
         return { ok: false, error: msg };
       }
-      await refreshData();
-      return { ok: true };
+      const preview = (await res.json()) as BackupPreviewResult;
+      return { ok: true, preview };
     } catch {
-      return { ok: false, error: 'تعذّر استيراد النسخة الاحتياطية.' };
+      const msg = 'تعذّر فحص ملف النسخة الاحتياطية.';
+      showError(msg);
+      return { ok: false, error: msg };
     }
+  };
+
+  const createPreRestoreBackup = async (): Promise<{
+    ok: boolean;
+    snapshot?: PreRestoreSnapshotResponse;
+    error?: string;
+  }> => {
+    try {
+      const res = await authFetch('/api/backup/pre-restore-backup', {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const msg = await parseApiError(res);
+        showError(msg);
+        return { ok: false, error: msg };
+      }
+      const snapshot = (await res.json()) as PreRestoreSnapshotResponse;
+      const dateStr = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
+      downloadJsonObject(snapshot.backup, `csz_pre_restore_safety_${dateStr}.json`);
+      await refreshData();
+      return { ok: true, snapshot };
+    } catch {
+      const msg = 'تعذّر إنشاء نسخة الأمان المسبقة.';
+      showError(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const restoreBackup = async (params: {
+    backup: unknown;
+    mode: BackupRestoreMode;
+    preRestoreToken?: string;
+    confirmReplace?: boolean;
+    confirmationPhrase?: string;
+  }): Promise<{ ok: boolean; result?: BackupRestoreResult; error?: string }> => {
+    try {
+      const res = await authFetch('/api/backup/import', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg =
+          (body && typeof body.error === 'string' && body.error) ||
+          (await parseApiError(res));
+        showError(msg);
+        return { ok: false, error: msg };
+      }
+      await refreshData();
+      return { ok: true, result: body as BackupRestoreResult };
+    } catch {
+      const msg = 'تعذّر استعادة النسخة الاحتياطية.';
+      showError(msg);
+      return { ok: false, error: msg };
+    }
+  };
+
+  const importDatabase = async (jsonData: unknown): Promise<{ ok: boolean; error?: string }> => {
+    const res = await restoreBackup({ backup: jsonData, mode: 'empty_workspace' });
+    return { ok: res.ok, error: res.error };
   };
 
   const currentRole: UserRole = authUser?.role || 'technician';
@@ -1561,6 +1681,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         markAllNotificationsRead,
         clearAllDemoData,
         exportDatabase,
+        exportFullBackup,
+        previewBackup,
+        createPreRestoreBackup,
+        restoreBackup,
         importDatabase,
       }}
     >

@@ -1,18 +1,28 @@
 import React, { useState, useRef } from 'react';
 import { 
-  Settings, Save, RefreshCw, Shield, Building, DollarSign, 
-  Database, Download, Upload, FileJson, CheckCircle2, 
-  Users, UserPlus, Trash2, Edit3, Wrench, Eraser, ImagePlus, X, AlertTriangle, KeyRound
+  Settings, Save, Shield, Building, DollarSign, 
+  Database, Download, Upload, CheckCircle2, 
+  Users, UserPlus, Trash2, Edit3, Wrench, Eraser, ImagePlus, X, AlertTriangle, KeyRound,
+  FileSearch, ShieldCheck, Info
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import type { UserRole, AppAccount } from '../../types';
+import {
+  BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+  type BackupPreviewResult,
+  type BackupRestoreResult,
+  type PreRestoreSnapshotResponse,
+} from '../../types/backup';
 import { sanitizeLogoUrl } from '../../utils/urlSecurity';
 
 export const SettingsView: React.FC = () => {
   const {
     authUser,
-    settings, updateSettings, uploadLogo, clearAllDemoData, exportDatabase, importDatabase,
-    customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices, expenses,
+    settings, updateSettings, uploadLogo, clearAllDemoData,
+    exportFullBackup, previewBackup, createPreRestoreBackup, restoreBackup,
+    customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices,
+    payments, expenses, cashBoxes, cashBoxTransfers, shiftClosures, supplierPayments,
+    invoiceReturns, serviceBookings, notifications,
     users, addUser, updateUser, deleteUser, activityLogs, securityAlertCount,
     appAccounts, loadAppAccounts, createAppAccount, updateAppAccount, deleteAppAccount,
   } = useWorkshop();
@@ -30,6 +40,18 @@ export const SettingsView: React.FC = () => {
   }, [loadAppAccounts]);
 
   const [exportSuccess, setExportSuccess] = useState(false);
+  const [exportNotes, setExportNotes] = useState<string[]>([]);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [isCreatingPreBackup, setIsCreatingPreBackup] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [selectedBackupJson, setSelectedBackupJson] = useState<unknown>(null);
+  const [backupPreview, setBackupPreview] = useState<BackupPreviewResult | null>(null);
+  const [preRestoreSnapshot, setPreRestoreSnapshot] = useState<PreRestoreSnapshotResponse | null>(null);
+  const [replaceConfirmedCheck, setReplaceConfirmedCheck] = useState(false);
+  const [replaceConfirmPhrase, setReplaceConfirmPhrase] = useState('');
+  const [restoreResult, setRestoreResult] = useState<BackupRestoreResult | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
@@ -106,12 +128,19 @@ export const SettingsView: React.FC = () => {
         showToast('تم تصفير كافة البيانات بنجاح! التطبيق الآن نظيف وجاهز لاستقبال بيانات ورشتك الحقيقية.', 'success');
       }
     } else if (confirmModal.actionType === 'restore_backup' && confirmModal.pendingData) {
-      const result = await importDatabase(confirmModal.pendingData);
-      if (result.ok) {
-        setImportStatus('تم التحقق من النسخة الاحتياطية واستعادتها إلى قاعدة البيانات بنجاح.');
+      if (isRestoring) return;
+      setIsRestoring(true);
+      const result = await restoreBackup({
+        backup: confirmModal.pendingData,
+        mode: 'empty_workspace',
+      });
+      setIsRestoring(false);
+      if (result.ok && result.result) {
+        setRestoreResult(result.result);
+        setImportStatus('تمت استعادة النسخة الاحتياطية الكاملة والتحقق من تطابق السجلات والمجاميع بنجاح.');
         showToast('تمت استعادة قاعدة البيانات بنجاح من النسخة الاحتياطية.', 'success');
       } else {
-        showToast(result.error || 'تعذر استيراد ملف النسخة الاحتياطية. يرجى التأكد من صحة التنسيق.', 'error');
+        showToast(result.error || 'تعذّر استعادة ملف النسخة الاحتياطية.', 'error');
       }
     } else if (confirmModal.actionType === 'delete_user' && confirmModal.targetId) {
       deleteUser(confirmModal.targetId);
@@ -255,16 +284,29 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleExport = async () => {
-    const ok = await exportDatabase();
-    if (ok) {
+    if (isExporting || isRestoring) return;
+    setIsExporting(true);
+    const res = await exportFullBackup();
+    setIsExporting(false);
+    if (res.ok) {
+      setExportNotes(res.notes || []);
       setExportSuccess(true);
-      setTimeout(() => setExportSuccess(false), 4000);
+      setTimeout(() => setExportSuccess(false), 6000);
     }
+  };
+
+  const resetPendingBackupSelection = () => {
+    setSelectedFileName(null);
+    setSelectedBackupJson(null);
+    setBackupPreview(null);
+    setPreRestoreSnapshot(null);
+    setReplaceConfirmedCheck(false);
+    setReplaceConfirmPhrase('');
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isPreviewing || isRestoring) return;
 
     if (file.size > 10 * 1024 * 1024) {
       showToast('حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح به (10 ميجابايت).', 'error');
@@ -273,20 +315,37 @@ export const SettingsView: React.FC = () => {
     }
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const json = JSON.parse(event.target?.result as string);
         if (!json || typeof json !== 'object' || Array.isArray(json)) {
           throw new Error('invalid');
         }
-        setConfirmModal({
-          isOpen: true,
-          title: 'استعادة ملف النسخة الاحتياطية',
-          description: 'سيتم فحص بنية الملف وأنواع الحقول على الخادم قبل الاستعادة. هل أنت متأكد من المتابعة؟',
-          actionType: 'restore_backup',
-          pendingData: json
-        });
+        setIsPreviewing(true);
+        setRestoreResult(null);
+        setImportStatus(null);
+        setPreRestoreSnapshot(null);
+        setReplaceConfirmedCheck(false);
+        setReplaceConfirmPhrase('');
+        setSelectedFileName(file.name);
+        setSelectedBackupJson(json);
+
+        const previewRes = await previewBackup(json);
+        setIsPreviewing(false);
+        if (previewRes.ok && previewRes.preview) {
+          setBackupPreview(previewRes.preview);
+          if (previewRes.preview.isValidForRestore) {
+            showToast('تم فحص الملف بنجاح. راجع المعاينة قبل تأكيد الاستعادة.', 'success');
+          } else {
+            showToast('تم فحص الملف وتبيّن وجود أخطاء أو نقص يمنع الاستعادة.', 'error');
+          }
+        } else {
+          resetPendingBackupSelection();
+          showToast(previewRes.error || 'تعذّر فحص ملف النسخة الاحتياطية.', 'error');
+        }
       } catch {
+        setIsPreviewing(false);
+        resetPendingBackupSelection();
         showToast('ملف غير صالح. يرجى اختيار ملف JSON صحيح مسبق تصديره من النظام.', 'error');
       }
     };
@@ -294,6 +353,49 @@ export const SettingsView: React.FC = () => {
 
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+  };
+
+  const handleGeneratePreRestoreBackup = async () => {
+    if (isCreatingPreBackup || isRestoring) return;
+    setIsCreatingPreBackup(true);
+    const res = await createPreRestoreBackup();
+    setIsCreatingPreBackup(false);
+    if (res.ok && res.snapshot) {
+      setPreRestoreSnapshot(res.snapshot);
+      showToast('تم إنشاء وتنزيل نسخة الأمان المسبقة وتوثيقها بنجاح.', 'success');
+    } else {
+      showToast(res.error || 'تعذّر إنشاء نسخة الأمان المسبقة.', 'error');
+    }
+  };
+
+  const handleExecuteReplacementRestore = async () => {
+    if (!selectedBackupJson || !backupPreview?.isValidForRestore || isRestoring) return;
+    if (!preRestoreSnapshot?.preRestoreToken) {
+      showToast('يرجى أولاً إنشاء وتنزيل نسخة الأمان قبل تنفيذ الاستبدال.', 'error');
+      return;
+    }
+    if (!replaceConfirmedCheck || replaceConfirmPhrase.trim() !== BACKUP_REPLACEMENT_CONFIRM_PHRASE) {
+      showToast(`يرجى تأكيد الإقرار وكتابة عبارة "${BACKUP_REPLACEMENT_CONFIRM_PHRASE}" للمتابعة.`, 'error');
+      return;
+    }
+
+    setIsRestoring(true);
+    const res = await restoreBackup({
+      backup: selectedBackupJson,
+      mode: 'replace_existing',
+      preRestoreToken: preRestoreSnapshot.preRestoreToken,
+      confirmReplace: true,
+      confirmationPhrase: replaceConfirmPhrase.trim(),
+    });
+    setIsRestoring(false);
+    if (res.ok && res.result) {
+      setRestoreResult(res.result);
+      setImportStatus('تم استبدال بيانات الورشة بالنسخة الاحتياطية والتحقق من سلامة كافة السجلات والمجاميع المالية بنجاح.');
+      resetPendingBackupSelection();
+      showToast('تم استبدال واستعادة قاعدة البيانات بنجاح.', 'success');
+    } else {
+      showToast(res.error || 'فشلت عملية الاستبدال وتم التراجع عن كافة التغييرات.', 'error');
     }
   };
 
@@ -954,37 +1056,44 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Database Backup & Export Card */}
-      <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 space-y-5">
+      <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Database className="w-4 h-4 text-blue-400" /> النسخ الاحتياطي وتصدير قاعدة البيانات
+              <Database className="w-4 h-4 text-blue-400" /> النسخ الاحتياطي الكامل والاستعادة الآمنة (v2.0)
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              أخذ نسخة احتياطية محلية بصيغة JSON تحتوي على كافة سجلات الورشة (العملاء، السيارات، كروت الصيانة، المخزون، الفواتير، المصروفات، والإعدادات)
+              تصدير لقطة متسقة وكاملة بصيغة JSON مُصدّرة بالإصدار لجميع بيانات الورشة المالية والتشغيلية، مع فحص ومعاينة قبل أي استعادة.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Export Button */}
             <button
+              type="button"
               onClick={handleExport}
-              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition-all"
+              disabled={isExporting || isRestoring}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition-all whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" />
-              <span>تصدير قاعدة البيانات (JSON)</span>
+              <span>{isExporting ? 'جاري التصدير...' : 'تصدير نسخة احتياطية كاملة (JSON)'}</span>
             </button>
 
-            {/* Import Button */}
-            <label className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all">
+            {/* File Select & Read-Only Preview Button */}
+            <label
+              className={`flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl transition-all whitespace-nowrap shrink-0 ${
+                isPreviewing || isRestoring ? 'opacity-50 cursor-not-allowed pointer-events-none' : 'cursor-pointer'
+              }`}
+            >
               <Upload className="w-4 h-4 text-slate-400" />
-              <span>استيراد backup</span>
-              <input 
+              <span>{isPreviewing ? 'جاري الفحص...' : 'اختيار وفحص ملف استعادة'}</span>
+              <input
                 ref={fileInputRef}
-                type="file" 
-                accept=".json" 
-                onChange={handleFileChange} 
-                className="hidden" 
+                type="file"
+                accept=".json"
+                disabled={isPreviewing || isRestoring}
+                onChange={handleFileChange}
+                className="hidden"
               />
             </label>
           </div>
@@ -992,55 +1101,415 @@ export const SettingsView: React.FC = () => {
 
         {/* Feedback messages */}
         {exportSuccess && (
-          <div className="flex items-center gap-2 text-xs bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 p-3 rounded-2xl">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>تم تصدير ملف النسخة الاحتياطية بنجاح إلى جهازك (.json). يمكنك الاحتفاظ بالملف كأرشيف آمن.</span>
+          <div className="space-y-2 text-xs bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 p-3.5 rounded-2xl">
+            <div className="flex items-center gap-2 font-bold">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>تم تصدير النسخة الاحتياطية الكاملة (الإصدار 2.0) بنجاح إلى جهازك.</span>
+            </div>
+            {exportNotes.length > 0 && (
+              <ul className="list-disc list-inside text-[11px] text-amber-300 space-y-1 pr-1">
+                {exportNotes.map((note, idx) => (
+                  <li key={idx}>{note}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 
         {importStatus && (
-          <div className="flex items-center gap-2 text-xs bg-blue-500/10 border border-blue-500/30 text-blue-400 p-3 rounded-2xl">
+          <div className="flex items-center gap-2 text-xs bg-blue-500/10 border border-blue-500/30 text-blue-400 p-3.5 rounded-2xl">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{importStatus}</span>
           </div>
         )}
 
         {/* Live Database Content Metrics */}
-        <div>
-          <span className="text-[11px] font-bold text-slate-400 block mb-2.5">
-            محتويات النسخة الاحتياطية الحالية التي سيتم تصديرها:
+        <div className="space-y-2.5">
+          <span className="text-[11px] font-bold text-slate-400 block">
+            نطاق البيانات المشمولة في النسخة الاحتياطية الحالية للورشة:
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-xs">
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">العملاء</span>
-              <span className="text-sm font-extrabold text-white">{customers.length}</span>
+              <span className="text-slate-400 block text-[10px]">العملاء / السيارات</span>
+              <span className="text-sm font-extrabold text-white font-mono tabular-nums">
+                {customers.length} / {vehicles.length}
+              </span>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">السيارات</span>
-              <span className="text-sm font-extrabold text-white">{vehicles.length}</span>
+              <span className="text-slate-400 block text-[10px]">كروت الصيانة / الحجوزات</span>
+              <span className="text-sm font-extrabold text-orange-400 font-mono tabular-nums">
+                {workOrders.length} / {serviceBookings.length}
+              </span>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">كروت الصيانة</span>
-              <span className="text-sm font-extrabold text-orange-400">{workOrders.length}</span>
+              <span className="text-slate-400 block text-[10px]">الفواتير / المدفوعات</span>
+              <span className="text-sm font-extrabold text-emerald-400 font-mono tabular-nums">
+                {invoices.length} / {payments.length}
+              </span>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">قطع الغيار</span>
-              <span className="text-sm font-extrabold text-white">{parts.length}</span>
+              <span className="text-slate-400 block text-[10px]">قطع الغيار / المشتريات</span>
+              <span className="text-sm font-extrabold text-white font-mono tabular-nums">
+                {parts.length} / {purchaseOrders.length}
+              </span>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">الموردين/أوامر</span>
-              <span className="text-sm font-extrabold text-white">{suppliers.length}/{purchaseOrders.length}</span>
+              <span className="text-slate-400 block text-[10px]">المرتجعات / سداد الموردين</span>
+              <span className="text-sm font-extrabold text-white font-mono tabular-nums">
+                {invoiceReturns.length} / {supplierPayments.length}
+              </span>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">الفواتير</span>
-              <span className="text-sm font-extrabold text-emerald-400">{invoices.length}</span>
-            </div>
-            <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-2xl text-center">
-              <span className="text-slate-400 block text-[10px]">المصروفات</span>
-              <span className="text-sm font-extrabold text-white">{expenses.length}</span>
+              <span className="text-slate-400 block text-[10px]">الخزائن / المصروفات / الورديات</span>
+              <span className="text-sm font-extrabold text-white font-mono tabular-nums">
+                {cashBoxes.length} / {expenses.length} / {shiftClosures.length}
+              </span>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 pt-1">
+            <span>الموردون: <strong className="text-slate-200 font-mono tabular-nums">{suppliers.length}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>تحويلات الخزائن: <strong className="text-slate-200 font-mono tabular-nums">{cashBoxTransfers.length}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>الطاقم الفني: <strong className="text-slate-200 font-mono tabular-nums">{users.length}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>الإشعارات: <strong className="text-slate-200 font-mono tabular-nums">{notifications.length}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>سجلات النشاط: <strong className="text-slate-200 font-mono tabular-nums">{activityLogs.length}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>الشعار: <strong className="text-slate-200">{settings.logoUrl ? 'محفوظ بالبيانات الوصفية' : 'غير مضبوط'}</strong></span>
+          </div>
         </div>
+
+        {/* Included & Excluded Scope Explanation */}
+        <div className="border-t border-slate-800 pt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-[11px]">
+          <div className="space-y-1.5">
+            <p className="font-bold text-slate-200 flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 text-blue-400" /> البيانات المشمولة في النسخة (19 كيان أعمال)
+            </p>
+            <p className="text-slate-400 leading-relaxed">
+              إعدادات الورشة، العملاء، السيارات، الطاقم الفني، الموردون، قطع الغيار، أوامر الشراء، أوامر الشغل، الفواتير، المدفوعات، المصروفات، الخزائن، التحويلات بين الخزائن، إغلاقات الورديات، مدفوعات الموردين، مرتجعات الفواتير، الحجوزات وعروض الأسعار، الإشعارات، سجلات النشاط التاريخية، والبيانات الوصفية للشعار.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <p className="font-bold text-slate-200 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> البيانات المستبعدة عمداً حفاظاً على الأمان
+            </p>
+            <p className="text-slate-400 leading-relaxed">
+              حسابات الدخول وكلمات المرور المشفرة، الجلسات النشطة، معرّف مساحة العمل بالخادم، حالات الحظر ومعدل الطلبات، بالإضافة إلى ملف الصورة الثنائي للشعار المرفوع على قرص الخادم (تُحفظ بياناته الوصفية ورابطه فقط).
+            </p>
+          </div>
+        </div>
+
+        {/* Read-Only Validation & Preview Panel */}
+        {backupPreview && (
+          <div className="border-t border-slate-800 pt-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                  <FileSearch className="w-4 h-4 text-blue-400" />
+                  معاينة وفحص النسخة المختارة (قراءة فقط — لم يتم تعديل أي بيانات)
+                </h4>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400 font-mono tabular-nums">
+                  <span>الملف: {selectedFileName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>الإصدار: {backupPreview.backupVersion}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>المخطط: {backupPreview.schemaVersion}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>تاريخ الإنشاء: {backupPreview.exportedAt ? backupPreview.exportedAt.replace('T', ' ').slice(0, 19) : 'غير محدد'}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={resetPendingBackupSelection}
+                disabled={isRestoring}
+                className="text-xs text-slate-400 hover:text-white px-3 py-1.5 rounded-xl border border-slate-700 hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0 self-start"
+              >
+                إغلاق المعاينة
+              </button>
+            </div>
+
+            {/* Format / Eligibility Status Line */}
+            <div
+              className={`p-3 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                backupPreview.isValidForRestore
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  : 'bg-red-500/10 border-red-500/30 text-red-400'
+              }`}
+            >
+              {backupPreview.isValidForRestore ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {backupPreview.isValidForRestore
+                  ? backupPreview.formatKind === 'legacy_complete'
+                    ? 'نسخة قديمة مكتملة وصالحة للاستعادة مع ملاحظات التوافق أدناه.'
+                    : 'النسخة صالحة ومكتملة واجتازت فحوصات البنية والعلاقات والقيم المالية.'
+                  : backupPreview.formatKind === 'legacy_incomplete'
+                    ? 'نسخة قديمة غير مكتملة — مرفوضة للاستعادة الكاملة لمنع فقدان السجلات المالية.'
+                    : backupPreview.formatKind === 'unsupported'
+                      ? 'إصدار النسخة الاحتياطية غير مدعوم — مرفوض.'
+                      : 'فشل التحقق من النسخة الاحتياطية — يرجى مراجعة الأخطاء أدناه.'}
+              </span>
+            </div>
+
+            {/* Preview Record Counts */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 text-xs">
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">العملاء</span>
+                <span className="font-bold text-white font-mono tabular-nums">{backupPreview.summary.customers}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">السيارات</span>
+                <span className="font-bold text-white font-mono tabular-nums">{backupPreview.summary.vehicles}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">أوامر الشغل</span>
+                <span className="font-bold text-orange-400 font-mono tabular-nums">{backupPreview.summary.workOrders}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">الفواتير</span>
+                <span className="font-bold text-emerald-400 font-mono tabular-nums">{backupPreview.summary.invoices}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">المدفوعات</span>
+                <span className="font-bold text-emerald-400 font-mono tabular-nums">{backupPreview.summary.payments}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">أصناف المخزون</span>
+                <span className="font-bold text-white font-mono tabular-nums">{backupPreview.summary.parts}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">المشتريات والموردين</span>
+                <span className="font-bold text-white font-mono tabular-nums">
+                  {backupPreview.summary.purchaseOrders} / {backupPreview.summary.suppliers}
+                </span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">المرتجعات</span>
+                <span className="font-bold text-white font-mono tabular-nums">{backupPreview.summary.invoiceReturns}</span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">السجلات المالية (خزائن/مصروفات/تحويلات/ورديات/موردين)</span>
+                <span className="font-bold text-white font-mono tabular-nums">
+                  {backupPreview.summary.cashBoxes +
+                    backupPreview.summary.expenses +
+                    backupPreview.summary.cashBoxTransfers +
+                    backupPreview.summary.shiftClosures +
+                    backupPreview.summary.supplierPayments}
+                </span>
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-2.5 rounded-xl">
+                <span className="text-[10px] text-slate-400 block">حجوزات / طاقم / نشاط تاريخي</span>
+                <span className="font-bold text-white font-mono tabular-nums">
+                  {backupPreview.summary.serviceBookings} / {backupPreview.summary.staffMembers} / {backupPreview.summary.historicalActivityLogs}
+                </span>
+              </div>
+            </div>
+
+            {/* Financial Totals Summary */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300 bg-slate-900/70 border border-slate-800 rounded-2xl p-3 font-mono tabular-nums">
+              <span>إجمالي أرصدة الخزائن: <strong className="text-emerald-400">{backupPreview.financialSummary.totalCashBoxBalance.toLocaleString()}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>إجمالي الفواتير: <strong>{backupPreview.financialSummary.totalInvoicesAmount.toLocaleString()}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>المدفوع بالفواتير: <strong>{backupPreview.financialSummary.totalInvoicesPaid.toLocaleString()}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>المصروفات: <strong>{backupPreview.financialSummary.totalExpensesAmount.toLocaleString()}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>سداد الموردين: <strong>{backupPreview.financialSummary.totalSupplierPaymentsAmount.toLocaleString()}</strong></span>
+              <span aria-hidden="true">·</span>
+              <span>كميات المخزون: <strong>{backupPreview.financialSummary.totalInventoryQuantity.toLocaleString()}</strong></span>
+            </div>
+
+            {/* Validation Errors */}
+            {backupPreview.errors.length > 0 && (
+              <div className="bg-red-500/10 border border-red-500/30 rounded-2xl p-3.5 space-y-1.5 text-xs text-red-300">
+                <p className="font-bold text-red-400">أخطاء التحقق (تمنع الاستعادة):</p>
+                <ul className="list-disc list-inside space-y-1 text-[11px]">
+                  {backupPreview.errors.map((errMsg, idx) => (
+                    <li key={idx}>{errMsg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Warnings */}
+            {backupPreview.warnings.length > 0 && (
+              <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3.5 space-y-1.5 text-xs text-amber-200">
+                <p className="font-bold text-amber-400">تحذيرات وملاحظات هامة:</p>
+                <ul className="list-disc list-inside space-y-1 text-[11px]">
+                  {backupPreview.warnings.map((warnMsg, idx) => (
+                    <li key={idx}>{warnMsg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Excluded Entities Disclosure */}
+            <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-3.5 space-y-1.5 text-[11px]">
+              <p className="font-bold text-slate-200">البيانات المستبعدة ولن تتأثر بالاستعادة:</p>
+              <ul className="list-disc list-inside text-slate-400 space-y-0.5">
+                {backupPreview.excludedEntities.map((item) => (
+                  <li key={item.entity}>
+                    <span className="text-slate-200 font-bold">{item.labelAr}:</span> {item.reasonAr}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Restore Action Workflow */}
+            {backupPreview.isValidForRestore && (
+              <div className="pt-2">
+                {!backupPreview.requiresReplacementWorkflow ? (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs space-y-1">
+                      <p className="font-bold text-emerald-400">الورشة الحالية فارغة وجاهزة للاستعادة المباشرة</p>
+                      <p className="text-slate-300 text-[11px]">
+                        سيتم استعادة كافة السجلات داخل معاملة واحدة متكاملة مع التحقق من الأعداد والمجاميع قبل الحفظ النهائي.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isRestoring}
+                      onClick={() => {
+                        setConfirmModal({
+                          isOpen: true,
+                          title: 'تأكيد استعادة النسخة الاحتياطية الكاملة',
+                          description:
+                            'سيتم استعادة جميع السجلات المحاسبية والتشغيلية إلى هذه الورشة داخل معاملة قاعدة بيانات واحدة دون إعادة خصم المخزون أو تكرار الأرصدة المالية.\n\nهل تريد المتابعة؟',
+                          actionType: 'restore_backup',
+                          pendingData: selectedBackupJson,
+                        });
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-xs px-5 py-2.5 rounded-2xl cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {isRestoring ? 'جاري الاستعادة...' : 'تطبيق الاستعادة على الورشة'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-4 text-xs">
+                    <div className="space-y-1.5">
+                      <p className="font-extrabold text-amber-400 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        الورشة الحالية تحتوي على بيانات قائمة — يتطلب استبدالاً صريحاً مع نسخة أمان مسبقة
+                      </p>
+                      <p className="text-slate-300 text-[11px] leading-relaxed">
+                        لا يُسمح بالدمج العشوائي للبيانات المالية. عند المتابعة سيتم استبدال السجلات الحالية التالية بالكامل (بينما يُحفظ سجل النشاط والأمان الحالي بشكل منفصل دون مسحه):
+                      </p>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-amber-200 font-mono tabular-nums pt-1">
+                        {backupPreview.destination.willBeReplacedLabelsAr.map((lbl, i) => (
+                          <span key={i}>{lbl}</span>
+                        ))}
+                        <span>إجمالي أرصدة الخزائن الحالية: {backupPreview.destination.totalCashBalance.toLocaleString()}</span>
+                      </div>
+                    </div>
+
+                    {/* Step 1: Mandatory Pre-Restore Safety Backup */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                      <div className="text-[11px] space-y-0.5">
+                        <p className="font-bold text-white">الخطوة 1: إنشاء وتنزيل نسخة أمان موثقة للورشة الحالية</p>
+                        {preRestoreSnapshot ? (
+                          <p className="text-emerald-400 font-mono tabular-nums">
+                            تم توثيق نسخة الأمان ({preRestoreSnapshot.exportedAt.replace('T', ' ').slice(0, 19)}) · البصمة: {preRestoreSnapshot.checksum.slice(0, 12)}...
+                          </p>
+                        ) : (
+                          <p className="text-slate-400">إلزامي قبل إتاحة زر الاستبدال الكامل.</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleGeneratePreRestoreBackup}
+                        disabled={isCreatingPreBackup || isRestoring}
+                        className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs px-4 py-2 rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {isCreatingPreBackup
+                          ? 'جاري تجهيز نسخة الأمان...'
+                          : preRestoreSnapshot
+                            ? 'إعادة تنزيل نسخة الأمان'
+                            : '1. تنزيل نسخة الأمان المسبقة'}
+                      </button>
+                    </div>
+
+                    {/* Step 2: Explicit Owner Confirmation */}
+                    <div className="space-y-3 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                      <p className="font-bold text-white text-[11px]">الخطوة 2: التأكيد الصريح من مالك الورشة</p>
+                      <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={replaceConfirmedCheck}
+                          disabled={!preRestoreSnapshot || isRestoring}
+                          onChange={(e) => setReplaceConfirmedCheck(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          أقر بأنني قمت بتنزيل نسخة الأمان للبيانات الحالية، وأوافق على استبدال كافة بيانات الورشة الحالية بالنسخة المختارة.
+                        </span>
+                      </label>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <input
+                          type="text"
+                          value={replaceConfirmPhrase}
+                          disabled={!preRestoreSnapshot || isRestoring}
+                          onChange={(e) => setReplaceConfirmPhrase(e.target.value)}
+                          placeholder={`اكتب عبارة التأكيد: ${BACKUP_REPLACEMENT_CONFIRM_PHRASE}`}
+                          className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleExecuteReplacementRestore}
+                          disabled={
+                            !preRestoreSnapshot ||
+                            !replaceConfirmedCheck ||
+                            replaceConfirmPhrase.trim() !== BACKUP_REPLACEMENT_CONFIRM_PHRASE ||
+                            isRestoring
+                          }
+                          className="bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold text-xs px-5 py-2 rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {isRestoring ? 'جاري الاستبدال والتحقق...' : '2. تنفيذ الاستبدال الكامل'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Restoration Result Summary */}
+        {restoreResult && (
+          <div className="border-t border-slate-800 pt-4 space-y-2 text-xs bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4">
+            <div className="flex items-center justify-between gap-2 text-emerald-400 font-bold">
+              <span className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                نتيجة الاستعادة: تمت بنجاح وتطابقت الفحوصات بعد الاستعادة
+              </span>
+              <span className="font-mono text-[11px] tabular-nums">
+                {restoreResult.restoredAt.replace('T', ' ').slice(0, 19)}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-200 font-mono tabular-nums">
+              <span>العملاء: {restoreResult.restoredCounts.customers}</span>
+              <span>السيارات: {restoreResult.restoredCounts.vehicles}</span>
+              <span>أوامر الشغل: {restoreResult.restoredCounts.workOrders}</span>
+              <span>الفواتير: {restoreResult.restoredCounts.invoices}</span>
+              <span>المدفوعات: {restoreResult.restoredCounts.payments}</span>
+              <span>القطع: {restoreResult.restoredCounts.parts}</span>
+              <span>المشتريات: {restoreResult.restoredCounts.purchaseOrders}</span>
+              <span>المرتجعات: {restoreResult.restoredCounts.invoiceReturns}</span>
+              <span>الخزائن: {restoreResult.restoredCounts.cashBoxes}</span>
+              <span>المصروفات: {restoreResult.restoredCounts.expenses}</span>
+              <span>سجلات النشاط المحفوظة سابقاً: {restoreResult.preservedExistingAuditLogsCount}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Security & Activity Audit Log Card (Owner Only) */}
@@ -1050,7 +1519,7 @@ export const SettingsView: React.FC = () => {
             <Shield className="w-4 h-4 text-emerald-400" /> سجل النشاط والأمان
           </h3>
           {securityAlertCount > 0 && (
-            <span className="px-2.5 py-1 rounded-full bg-red-500/15 border border-red-500/30 text-red-400 text-[11px] font-bold">
+            <span className="text-red-400 text-[11px] font-bold font-mono tabular-nums">
               {securityAlertCount} تنبيه أمني
             </span>
           )}
@@ -1075,10 +1544,13 @@ export const SettingsView: React.FC = () => {
                       {log.action}
                     </span>
                     <span className="text-[10px] text-slate-500">({log.userName})</span>
+                    {log.id.startsWith('hist-') && (
+                      <span className="text-[10px] text-blue-400">· أرشيف مستعاد</span>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-400 truncate">{log.details}</p>
                 </div>
-                <span className="text-[10px] text-slate-500 font-mono shrink-0">{log.timestamp}</span>
+                <span className="text-[10px] text-slate-500 font-mono tabular-nums shrink-0">{log.timestamp}</span>
               </div>
             ))
           )}
