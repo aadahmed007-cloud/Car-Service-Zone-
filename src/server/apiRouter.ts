@@ -3252,6 +3252,10 @@ apiRouter.get('/backup/export', sensitiveMutationLimiter, requireRole('owner'), 
     });
     res.json(backup);
   } catch (err) {
+    if (err instanceof BackupHttpError) {
+      res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+      return;
+    }
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });

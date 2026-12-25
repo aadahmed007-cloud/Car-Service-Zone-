@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from '../../src/db/schema.ts';
 import {
@@ -16,6 +16,7 @@ import {
   createPreRestoreSnapshot,
   exportWorkspaceBackup,
   restoreWorkspaceBackup,
+  STATE_CHANGED_CONFLICT_MESSAGE,
   validateAndPreviewBackup,
   type BackupDatabaseClient,
 } from '../../src/server/backupService.ts';
@@ -1349,28 +1350,352 @@ async function run(): Promise<void> {
     assert.equal(ownerAfter.length, 1);
     console.log('SCENARIO D & 22 PASS: 3 consecutive replacement restores yielded identical totals, preserved auth & live audit logs, and zero hist-* duplication.');
 
-    // Scenario E: Changes After Pre-Restore Backup
-    // Create pre-restore snapshot, commit a legitimate new customer + cashBox increment, then test restoreWorkspaceBackup
+    // Scenario E (MANDATORY): Changes After Pre-Restore Backup & Concurrent PostgreSQL Writes
+    // Must NEVER silently overwrite legitimate changes; must reject with HTTP 409 + exact Arabic message.
+    const [wsScenarioE] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'ورشة اختبار السيناريو E الشامل' })
+      .returning();
+    if (!wsScenarioE) {
+      throw new Error('Failed to create isolated workspace for Scenario E');
+    }
+    createdWorkspaceIds.push(wsScenarioE.id);
+    const eId = wsScenarioE.id;
+
+    await db.insert(schema.workshopSettings).values({
+      workspaceId: eId,
+      name: 'ورشة السيناريو E المبدئية',
+    });
+    await db.insert(schema.cashBoxes).values([
+      { workspaceId: eId, id: 'cb-e-main', name: 'الخزينة الرئيسية', balance: 5000 },
+      { workspaceId: eId, id: 'cb-e-bank', name: 'الحساب البنكي', balance: 10000 },
+    ]);
+    await db.insert(schema.staffMembers).values({
+      workspaceId: eId,
+      id: 'staff-e-1',
+      name: 'فني اختبار',
+      username: 'tech_e_1',
+      role: 'technician',
+      phone: '01011112222',
+      isActive: true,
+    });
+    await db.insert(schema.suppliers).values({
+      workspaceId: eId,
+      id: 'sup-e-1',
+      name: 'مورد اختبار',
+      phone: '01211112222',
+      totalOrders: 1,
+    });
+    await db.insert(schema.parts).values({
+      workspaceId: eId,
+      id: 'part-e-1',
+      sku: 'SKU-E-01',
+      name: 'فلتر هواء اختبار',
+      category: 'فلاتر',
+      quantityInStock: 10,
+      reorderLevel: 3,
+      purchasePrice: 100,
+      salePrice: 180,
+      supplierId: 'sup-e-1',
+      supplierName: 'مورد اختبار',
+      status: 'in_stock',
+    });
+    await db.insert(schema.customers).values({
+      workspaceId: eId,
+      id: 'cust-e-1',
+      name: 'عميل السيناريو الأول',
+      phone: '01000000001',
+      createdAt: '2026-10-01',
+    });
+    await db.insert(schema.vehicles).values({
+      workspaceId: eId,
+      id: 'veh-e-1',
+      customerId: 'cust-e-1',
+      customerName: 'عميل السيناريو الأول',
+      plateNumber: 'ي هـ 1001',
+      make: 'كيا',
+      model: 'سيراتو',
+      year: 2021,
+      chassisNumber: 'KNAE1234567890001',
+      color: 'أسود',
+      currentMileage: 45000,
+    });
+    await db.insert(schema.workOrders).values({
+      workspaceId: eId,
+      id: 'wo-e-1',
+      vehicleId: 'veh-e-1',
+      customerId: 'cust-e-1',
+      customerName: 'عميل السيناريو الأول',
+      vehicleName: 'كيا سيراتو',
+      plateNumber: 'ي هـ 1001',
+      chassisNumber: 'KNAE1234567890001',
+      currentMileage: 45000,
+      technicianId: 'staff-e-1',
+      technicianName: 'فني اختبار',
+      status: 'completed',
+      reportedIssues: 'فحص دوري',
+      checkInDate: '2026-10-01',
+      services: [],
+      parts: [],
+      laborTotal: 500,
+      partsTotal: 500,
+      estimatedCost: 1000,
+      finalCost: 1000,
+      invoiceId: 'inv-e-1',
+      createdBy: 'أحمد المالك',
+    });
+    await db.insert(schema.invoices).values({
+      workspaceId: eId,
+      id: 'inv-e-1',
+      workOrderId: 'wo-e-1',
+      customerName: 'عميل السيناريو الأول',
+      vehicleName: 'كيا سيراتو',
+      plateNumber: 'ي هـ 1001',
+      issueDate: '2026-10-01',
+      subtotal: 1000,
+      discount: 0,
+      taxAmount: 0,
+      totalAmount: 1000,
+      paidAmount: 400,
+      remainingAmount: 600,
+      status: 'partial',
+      paymentMethod: 'cash',
+      cashBox: 'الخزينة الرئيسية',
+      itemsSummary: [{ description: 'صيانة', amount: 1000 }],
+    });
+
+    const assertConflictRejectsAndPreserves = async (
+      caseLabel: string,
+      preRestoreToken: string,
+      verifyPreserved: () => Promise<void>,
+    ) => {
+      await assert.rejects(
+        () =>
+          restoreWorkspaceBackup(db, {
+            workspaceId: eId,
+            userId: ids.ownerUserId,
+            userDisplayName: 'أحمد المالك',
+            rawPayload: exportedBackup,
+            mode: 'replace_existing',
+            preRestoreToken,
+            confirmReplace: true,
+            confirmationPhrase: BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+          }),
+        (err) =>
+          err instanceof BackupHttpError &&
+          err.statusCode === 409 &&
+          err.message === STATE_CHANGED_CONFLICT_MESSAGE &&
+          err.details?.requiresNewPreRestoreBackup === true,
+        `${caseLabel}: Expected HTTP 409 with exact state-changed Arabic message`,
+      );
+      await verifyPreserved();
+    };
+
+    // Case 1: New customer added after safety backup -> rejected with 409 & preserved
+    let snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.customers).values({
+      workspaceId: eId,
+      id: 'cust-e-new',
+      name: 'عميل جديد بعد الأمان',
+      phone: '01022223333',
+      createdAt: '2026-10-02',
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-1 (New customer)', snapE.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.customers).where(and(eq(schema.customers.workspaceId, eId), eq(schema.customers.id, 'cust-e-new')));
+      assert.equal(rows.length, 1);
+    });
+
+    // Case 2: Existing customer phone modified (no record count change!) -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db
+      .update(schema.customers)
+      .set({ phone: '01099997777' })
+      .where(and(eq(schema.customers.workspaceId, eId), eq(schema.customers.id, 'cust-e-1')));
+    await assertConflictRejectsAndPreserves('Scenario E-2 (Modified customer phone)', snapE.preRestoreToken, async () => {
+      const [row] = await db.select().from(schema.customers).where(and(eq(schema.customers.workspaceId, eId), eq(schema.customers.id, 'cust-e-1')));
+      assert.equal(row?.phone, '01099997777');
+    });
+
+    // Case 3: New invoice created after safety backup -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.invoices).values({
+      workspaceId: eId,
+      id: 'inv-e-new',
+      workOrderId: 'wo-e-1',
+      customerName: 'عميل السيناريو الأول',
+      vehicleName: 'كيا سيراتو',
+      plateNumber: 'ي هـ 1001',
+      issueDate: '2026-10-02',
+      subtotal: 250,
+      discount: 0,
+      taxAmount: 0,
+      totalAmount: 250,
+      paidAmount: 0,
+      remainingAmount: 250,
+      status: 'unpaid',
+      itemsSummary: [{ description: 'ضبط زوايا', amount: 250 }],
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-3 (New invoice)', snapE.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.invoices).where(and(eq(schema.invoices.workspaceId, eId), eq(schema.invoices.id, 'inv-e-new')));
+      assert.equal(rows.length, 1);
+    });
+
+    // Case 4: New payment recorded after safety backup -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.payments).values({
+      workspaceId: eId,
+      id: 'pay-e-new',
+      invoiceId: 'inv-e-1',
+      amount: 300,
+      paymentMethod: 'cash',
+      paymentDate: '2026-10-02',
+      cashBox: 'الخزينة الرئيسية',
+      receivedBy: 'أحمد المالك',
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-4 (New payment)', snapE.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.payments).where(and(eq(schema.payments.workspaceId, eId), eq(schema.payments.id, 'pay-e-new')));
+      assert.equal(rows.length, 1);
+    });
+
+    // Case 5: New cash expense recorded after safety backup -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.expenses).values({
+      workspaceId: eId,
+      id: 'exp-e-new',
+      category: 'مستلزمات',
+      amount: 120,
+      expenseDate: '2026-10-02',
+      description: 'مصاريف تشغيل',
+      cashBox: 'الخزينة الرئيسية',
+      paidBy: 'أحمد المالك',
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-5 (New cash expense)', snapE.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.expenses).where(and(eq(schema.expenses.workspaceId, eId), eq(schema.expenses.id, 'exp-e-new')));
+      assert.equal(rows.length, 1);
+    });
+
+    // Case 6: Inventory stock quantity changed after safety backup -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db
+      .update(schema.parts)
+      .set({ quantityInStock: 7 })
+      .where(and(eq(schema.parts.workspaceId, eId), eq(schema.parts.id, 'part-e-1')));
+    await assertConflictRejectsAndPreserves('Scenario E-6 (Changed inventory qty)', snapE.preRestoreToken, async () => {
+      const [row] = await db.select().from(schema.parts).where(and(eq(schema.parts.workspaceId, eId), eq(schema.parts.id, 'part-e-1')));
+      assert.equal(row?.quantityInStock, 7);
+    });
+
+    // Case 7: Supplier payment recorded after safety backup -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.supplierPayments).values({
+      workspaceId: eId,
+      id: 'sp-e-new',
+      supplierId: 'sup-e-1',
+      supplierName: 'مورد اختبار',
+      amount: 450,
+      paymentMethod: 'cash',
+      cashBox: 'الخزينة الرئيسية',
+      paymentDate: '2026-10-02',
+      paidBy: 'أحمد المالك',
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-7 (New supplier payment)', snapE.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.supplierPayments).where(and(eq(schema.supplierPayments.workspaceId, eId), eq(schema.supplierPayments.id, 'sp-e-new')));
+      assert.equal(rows.length, 1);
+    });
+
+    // Case 8: Existing invoice modified without changing record count -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db
+      .update(schema.invoices)
+      .set({ paidAmount: 550, remainingAmount: 450 })
+      .where(and(eq(schema.invoices.workspaceId, eId), eq(schema.invoices.id, 'inv-e-1')));
+    await assertConflictRejectsAndPreserves('Scenario E-8 (Modified existing invoice)', snapE.preRestoreToken, async () => {
+      const [row] = await db.select().from(schema.invoices).where(and(eq(schema.invoices.workspaceId, eId), eq(schema.invoices.id, 'inv-e-1')));
+      assert.equal(row?.paidAmount, 550);
+      assert.equal(row?.remainingAmount, 450);
+    });
+
+    // Case 9: Two financially offsetting changes keeping BOTH record counts AND aggregate financial totals identical -> rejected with 409 & preserved
+    snapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db
+      .update(schema.cashBoxes)
+      .set({ balance: 5350 })
+      .where(and(eq(schema.cashBoxes.workspaceId, eId), eq(schema.cashBoxes.id, 'cb-e-main')));
+    await db
+      .update(schema.cashBoxes)
+      .set({ balance: 9650 })
+      .where(and(eq(schema.cashBoxes.workspaceId, eId), eq(schema.cashBoxes.id, 'cb-e-bank')));
+    await assertConflictRejectsAndPreserves('Scenario E-9 (Financially offsetting edits)', snapE.preRestoreToken, async () => {
+      const cbs = await db.select().from(schema.cashBoxes).where(eq(schema.cashBoxes.workspaceId, eId));
+      const mainCb = cbs.find((c) => c.id === 'cb-e-main');
+      const bankCb = cbs.find((c) => c.id === 'cb-e-bank');
+      assert.equal(mainCb?.balance, 5350);
+      assert.equal(bankCb?.balance, 9650);
+    });
+
+    // Case 10 & 11: Stale snapshot blocked; benign safety-log entry does NOT break unchanged restore; fresh refreshed safety backup succeeds
+    const staleSnapBeforeAdd = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    await db.insert(schema.customers).values({
+      workspaceId: eId,
+      id: 'cust-e-refresh-check',
+      name: 'عميل يستلزم تحديث نسخة الأمان',
+      phone: '01088887777',
+      createdAt: '2026-10-03',
+    });
+    await assertConflictRejectsAndPreserves('Scenario E-11a (Stale token blocked)', staleSnapBeforeAdd.preRestoreToken, async () => {
+      const rows = await db.select().from(schema.customers).where(and(eq(schema.customers.workspaceId, eId), eq(schema.customers.id, 'cust-e-refresh-check')));
+      assert.equal(rows.length, 1);
+    });
+
+    const refreshedSnapE = await createPreRestoreSnapshot(db, eId, ids.ownerUserId);
+    // Simulate apiRouter.ts logging 'إنشاء نسخة أمان قبل الاستعادة' immediately after createPreRestoreSnapshot
+    await db.insert(schema.activityLogs).values({
+      id: `log-safety-check-${Date.now()}`,
+      workspaceId: eId,
+      userId: ids.ownerUserId,
+      userName: 'أحمد المالك',
+      action: 'إنشاء نسخة أمان قبل الاستعادة',
+      details: `Checksum: ${refreshedSnapE.checksum.slice(0, 12)}`,
+      severity: 'info',
+      timestamp: '2026-10-03 12:00',
+    });
+    const unchangedRestoreRes = await restoreWorkspaceBackup(db, {
+      workspaceId: eId,
+      userId: ids.ownerUserId,
+      userDisplayName: 'أحمد المالك',
+      rawPayload: exportedBackup,
+      mode: 'replace_existing',
+      preRestoreToken: refreshedSnapE.preRestoreToken,
+      confirmReplace: true,
+      confirmationPhrase: BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+    });
+    assert.equal(unchangedRestoreRes.ok, true);
+    assert.equal(unchangedRestoreRes.verificationPassed, true);
+
+    // Case 12: Coordinated Concurrent PostgreSQL Connections (Pool Client A + Client B, plus post-lock concurrent INSERT race)
     const concSnap = await createPreRestoreSnapshot(
       db,
       ids.concurrentWorkspaceId,
       ids.ownerUserId,
     );
-    await db.insert(schema.customers).values({
-      workspaceId: ids.concurrentWorkspaceId,
-      id: 'cust-conc-new',
-      name: 'عميل أضيف بعد نسخة الأمان',
-      phone: '01099998888',
-      createdAt: '2026-10-05',
-    });
-    await db
-      .update(schema.cashBoxes)
-      .set({ balance: 6500 })
-      .where(eq(schema.cashBoxes.workspaceId, ids.concurrentWorkspaceId));
 
-    let rejectedOutdatedSnapshot = false;
+    // 12a: Client B holds uncommitted row lock on cash_boxes + inserts a customer while restore starts concurrently.
+    const clientB = await pool.connect();
+    let clientBOpenTx = false;
     try {
-      await restoreWorkspaceBackup(db, {
+      await clientB.query('BEGIN');
+      clientBOpenTx = true;
+      await clientB.query(
+        `UPDATE cash_boxes SET balance = 7777 WHERE workspace_id = $1 AND id = 'cb-conc'`,
+        [ids.concurrentWorkspaceId],
+      );
+      await clientB.query(
+        `INSERT INTO customers (workspace_id, id, name, phone, created_at) VALUES ($1, 'cust-conc-new', 'عميل متزامن محمي', '01099998888', '2026-10-05')`,
+        [ids.concurrentWorkspaceId],
+      );
+
+      let restoreSettled = false;
+      const concurrentRestorePromise = restoreWorkspaceBackup(db, {
         workspaceId: ids.concurrentWorkspaceId,
         userId: ids.ownerUserId,
         userDisplayName: 'أحمد المالك',
@@ -1379,31 +1704,86 @@ async function run(): Promise<void> {
         preRestoreToken: concSnap.preRestoreToken,
         confirmReplace: true,
         confirmationPhrase: BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+      }).finally(() => {
+        restoreSettled = true;
       });
-    } catch (err) {
-      if (err instanceof BackupHttpError && err.statusCode === 409) {
-        rejectedOutdatedSnapshot = true;
-      } else {
-        throw err;
+
+      // Give restore time to reach FOR UPDATE lock and confirm it waits cleanly for Client B
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(restoreSettled, false, 'Restore must wait for uncommitted concurrent lock instead of bypassing it');
+
+      await clientB.query('COMMIT');
+      clientBOpenTx = false;
+
+      await assert.rejects(
+        () => concurrentRestorePromise,
+        (err) =>
+          err instanceof BackupHttpError &&
+          err.statusCode === 409 &&
+          err.message === STATE_CHANGED_CONFLICT_MESSAGE,
+      );
+    } finally {
+      if (clientBOpenTx) {
+        await clientB.query('ROLLBACK').catch(() => {});
       }
+      clientB.release();
     }
 
-    if (rejectedOutdatedSnapshot) {
-      console.log('SCENARIO E PASS: Outdated pre-restore snapshot detected state drift and blocked replacement.');
-    } else {
-      const custAfterConcurrent = await db
-        .select()
-        .from(schema.customers)
-        .where(eq(schema.customers.workspaceId, ids.concurrentWorkspaceId));
-      assert.equal(
-        custAfterConcurrent.some((c) => c.id === 'cust-conc-new'),
-        false,
-        'Concurrent customer was overwritten by restore using outdated safety snapshot',
-      );
-      console.warn(
-        '[LIMITATION DETECTED - SCENARIO E] restoreWorkspaceBackup does NOT compare verifyPreRestoreToken().checksum against current workspace state inside tx; concurrent customer/cashBox changes committed after createPreRestoreSnapshot were overwritten instead of rejected with HTTP 409.',
-      );
-    }
+    const [cbAfterConcA] = await db
+      .select()
+      .from(schema.cashBoxes)
+      .where(and(eq(schema.cashBoxes.workspaceId, ids.concurrentWorkspaceId), eq(schema.cashBoxes.id, 'cb-conc')));
+    const custAfterConcA = await db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.workspaceId, ids.concurrentWorkspaceId));
+    assert.equal(cbAfterConcA?.balance, 7777, 'Committed concurrent cashBox update must be preserved');
+    assert.ok(custAfterConcA.some((c) => c.id === 'cust-conc-new'), 'Committed concurrent customer must be preserved');
+
+    // 12b: Refreshed snapshot, then Client C commits a brand-new customer INSERT right after FOR UPDATE lock (caught by DELETE ... RETURNING id)
+    const concSnapRefreshed = await createPreRestoreSnapshot(
+      db,
+      ids.concurrentWorkspaceId,
+      ids.ownerUserId,
+    );
+    await assert.rejects(
+      () =>
+        restoreWorkspaceBackup(db, {
+          workspaceId: ids.concurrentWorkspaceId,
+          userId: ids.ownerUserId,
+          userDisplayName: 'أحمد المالك',
+          rawPayload: exportedBackup,
+          mode: 'replace_existing',
+          preRestoreToken: concSnapRefreshed.preRestoreToken,
+          confirmReplace: true,
+          confirmationPhrase: BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+          onBeforeDeleteForTest: async () => {
+            await pool.query(
+              `INSERT INTO customers (workspace_id, id, name, phone, created_at) VALUES ($1, 'cust-conc-race-insert', 'عميل لحظة الحذف', '01077776666', '2026-10-06')`,
+              [ids.concurrentWorkspaceId],
+            );
+          },
+        }),
+      (err) =>
+        err instanceof BackupHttpError &&
+        err.statusCode === 409 &&
+        err.message === STATE_CHANGED_CONFLICT_MESSAGE,
+    );
+
+    // Verify full rollback preserved BOTH the concurrent customer AND all existing records
+    const [cbAfterConcB] = await db
+      .select()
+      .from(schema.cashBoxes)
+      .where(and(eq(schema.cashBoxes.workspaceId, ids.concurrentWorkspaceId), eq(schema.cashBoxes.id, 'cb-conc')));
+    const custAfterConcB = await db
+      .select()
+      .from(schema.customers)
+      .where(eq(schema.customers.workspaceId, ids.concurrentWorkspaceId));
+    assert.equal(cbAfterConcB?.balance, 7777, 'CashBox must survive rolled-back race delete');
+    assert.ok(custAfterConcB.some((c) => c.id === 'cust-conc-new'));
+    assert.ok(custAfterConcB.some((c) => c.id === 'cust-conc-race-insert'), 'Post-lock concurrent INSERT must be preserved');
+
+    console.log('SCENARIO E (All 12 Mandatory Cases + 2-Connection PostgreSQL Concurrency) PASS.');
 
     // Scenario F (PostgreSQL Integration): Realistic multi-hundred-record ~1.3 MB synthetic workshop backup round-trip
     await db.insert(schema.workshopSettings).values({
@@ -1446,7 +1826,7 @@ async function run(): Promise<void> {
     assert.equal(largeRestoreRes.restoredCounts.notifications, 3500);
     console.log(`SCENARIO F (PostgreSQL) PASS: Exported and restored ${largeBytes} bytes (${largeNotifs.length} notifications) cleanly.`);
 
-    console.log('\nALL BACKUP/RESTORE POSTGRESQL INTEGRATION SCENARIOS (01-22 + A, B, C, D, E[audited], F, G) COMPLETED.');
+    console.log('\nALL BACKUP/RESTORE POSTGRESQL INTEGRATION SCENARIOS (01-22 + A, B, C, D, E[MANDATORY-12], F, G) COMPLETED.');
   } finally {
     if (createdWorkspaceIds.length > 0) {
       for (const wsId of createdWorkspaceIds) {

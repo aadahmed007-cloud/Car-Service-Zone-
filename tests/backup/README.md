@@ -41,7 +41,8 @@
   - `SCENARIOS A, C, G & 01-13, 18 PASS`
   - `SCENARIO B (17) PASS` (اختبار التراجع عن المعاملة عند الخطأ)
   - `SCENARIO D & 22 PASS` (تكرار الاستعادة والاستبدال الآمن)
-  - ملاحظات التدقيق التحذيرية `[LIMITATION DETECTED - SCENARIO E]` أو `[LIMITATION DETECTED - SCENARIO F]`
+  - `SCENARIO E (All 12 Mandatory Cases + 2-Connection PostgreSQL Concurrency) PASS` (رفض الاستعادة برمز `409` وحفظ أي تغييرات لاحقة لنسخة الأمان أو متزامنة)
+  - `SCENARIO F (PostgreSQL) PASS` (اختبار الحجم وتوافق حدود الـ `10 MiB` بين التصدير والمعاينة والاستبدال)
   - في حال حدوث خطأ برمجي أو عدم تطابق، يتوقف السكريبت ويطبع رسالة `AssertionError` توضّح القيمة المتوقعة مقابل القيمة الفعلية.
 
 ## 6. كيف تعيد تشغيل الاختبارات محلياً على بيئة معزولة؟

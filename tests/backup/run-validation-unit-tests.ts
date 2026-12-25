@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   BACKUP_APPLICATION_NAME,
   BACKUP_FORMAT_VERSION,
+  BACKUP_MAX_FILE_BYTES,
   BACKUP_REPLACEMENT_CONFIRM_PHRASE,
   BACKUP_SCHEMA_VERSION,
   type BackupDataPayload,
@@ -14,9 +15,13 @@ import {
   canonicalizeBackupForComparison,
   computeFinancialSummary,
   computeRecordCounts,
+  computeWorkspaceBusinessStateChecksum,
   isValidCalendarOrIsoDate,
 } from '../../src/server/backupValidation.ts';
 import {
+  assertBackupPayloadWithinLimit,
+  BackupHttpError,
+  FILE_SIZE_LIMIT_ERROR_MESSAGE,
   issuePreRestoreToken,
   normalizeRestoreRequestBody,
   verifyPreRestoreToken,
@@ -575,20 +580,85 @@ test('Normalizes restore request envelopes safely', () => {
   assert.equal(direct.confirmReplace, false);
 });
 
-test('SCENARIO F (HTTP Size Limits): Measures Express 10mb body parser boundary across preview & replacement import', async () => {
-  // Mirrors exact body parser limits configured in server.ts lines 226-229 and error handler lines 246-250
+test('Business-state checksum detects every field/offsetting edit and ignores volatile export timestamps', () => {
+  const baseA = buildFixtureData();
+  const baseB = JSON.parse(JSON.stringify(baseA)) as BackupDataPayload;
+  baseB.settings.updatedAt = '2026-12-31T23:59:59.000Z';
+  baseB.historicalActivityLogs.push({
+    id: 'log-safety-snap',
+    userName: 'أحمد المالك',
+    action: 'إنشاء نسخة أمان قبل الاستعادة',
+    details: 'Checksum check',
+    severity: 'info',
+    timestamp: '2026-12-31 23:59',
+    createdAt: '2026-12-31T23:59:59.000Z',
+  });
+  assert.equal(
+    computeWorkspaceBusinessStateChecksum(baseA),
+    computeWorkspaceBusinessStateChecksum(baseB),
+    'Volatile settings.updatedAt and audit log events must not alter business-state checksum',
+  );
+
+  // Single field change with identical record counts & financial totals (customer phone)
+  const phoneModified = JSON.parse(JSON.stringify(baseA)) as BackupDataPayload;
+  phoneModified.customers[0]!.phone = '01000000999';
+  assert.notEqual(
+    computeWorkspaceBusinessStateChecksum(baseA),
+    computeWorkspaceBusinessStateChecksum(phoneModified),
+  );
+
+  // Two financially offsetting edits keeping counts & totalCashBoxBalance identical
+  const offsetting = JSON.parse(JSON.stringify(baseA)) as BackupDataPayload;
+  offsetting.cashBoxes[0]!.balance += 500;
+  offsetting.cashBoxes[1]!.balance -= 500;
+  assert.equal(
+    computeFinancialSummary(baseA).totalCashBoxBalance,
+    computeFinancialSummary(offsetting).totalCashBoxBalance,
+  );
+  assert.notEqual(
+    computeWorkspaceBusinessStateChecksum(baseA),
+    computeWorkspaceBusinessStateChecksum(offsetting),
+  );
+});
+
+test('SCENARIO F (HTTP Size Limits): Accepts up to 10 MiB raw backups across preview & replacement import and rejects >10 MiB with 413', async () => {
+  // Mirrors body parser limits configured in server.ts lines 226-229 and backupService assertBackupPayloadWithinLimit
   const app = express();
-  app.use('/api/backup/import', express.json({ limit: '10mb' }));
-  app.use('/api/backup/preview', express.json({ limit: '10mb' }));
+  app.use('/api/backup/import', express.json({ limit: '11mb' }));
+  app.use('/api/backup/preview', express.json({ limit: '11mb' }));
   app.post('/api/backup/preview', (req, res) => {
-    res.json({ ok: true, bytes: Buffer.byteLength(JSON.stringify(req.body), 'utf8') });
+    try {
+      const payload = req.body && typeof req.body === 'object' && 'backup' in req.body ? req.body.backup : req.body;
+      const bytes = assertBackupPayloadWithinLimit(payload);
+      res.json({ ok: true, bytes });
+    } catch (err) {
+      if (err instanceof BackupHttpError) {
+        res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+        return;
+      }
+      res.status(500).json({ error: 'unexpected' });
+    }
   });
   app.post('/api/backup/import', (req, res) => {
-    res.json({ ok: true, bytes: Buffer.byteLength(JSON.stringify(req.body), 'utf8') });
+    try {
+      const normalized = normalizeRestoreRequestBody(req.body);
+      const bytes = assertBackupPayloadWithinLimit(normalized.rawPayload);
+      res.json({ ok: true, bytes });
+    } catch (err) {
+      if (err instanceof BackupHttpError) {
+        res.status(err.statusCode).json({ error: err.message, ...(err.details || {}) });
+        return;
+      }
+      res.status(500).json({ error: 'unexpected' });
+    }
   });
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
-      res.status(413).json({ error: 'حجم البيانات المرسلة أكبر من الحد المسموح به.' });
+      res.status(413).json({
+        error: req.path.startsWith('/api/backup/')
+          ? FILE_SIZE_LIMIT_ERROR_MESSAGE
+          : 'حجم البيانات المرسلة أكبر من الحد المسموح به.',
+      });
       return;
     }
     res.status(500).json({ error: 'error' });
@@ -641,16 +711,15 @@ test('SCENARIO F (HTTP Size Limits): Measures Express 10mb body parser boundary 
     });
     assert.equal(importMediumRes.status, 200);
 
-    // Near 10 MiB (10,485,760 bytes) boundary:
-    // A valid backup JSON whose raw size is ~10,485,550 bytes (< 10 MiB) passes preview (+12 bytes envelope <= 10 MiB),
-    // yet FAILS replacement import (+~330 bytes preRestoreToken/confirmationPhrase envelope > 10 MiB -> HTTP 413)!
-    const tenMiB = 10 * 1024 * 1024;
-    const baseBoundaryDoc = buildV2Backup();
-    const baseBytes = Buffer.byteLength(JSON.stringify(baseBoundaryDoc), 'utf8');
-    const padLength = tenMiB - baseBytes - 200; // leaves ~200 bytes headroom under 10 MiB
-    const boundaryDoc = JSON.parse(JSON.stringify(baseBoundaryDoc)) as BackupV2Document;
+    // Near exact 10 MiB (10,485,760 bytes) raw backup limit:
+    // Both preview AND full replacement import (with preRestoreToken & confirmationPhrase wrapper) MUST succeed cleanly!
+    const zeroNoteDoc = JSON.parse(JSON.stringify(buildV2Backup())) as BackupV2Document;
+    zeroNoteDoc.data.settings.footerNote = '';
+    const zeroNoteBytes = Buffer.byteLength(JSON.stringify(zeroNoteDoc), 'utf8');
+    const padLength = BACKUP_MAX_FILE_BYTES - zeroNoteBytes - 200; // raw backup = 10,485,560 bytes <= 10 MiB
+    const boundaryDoc = JSON.parse(JSON.stringify(zeroNoteDoc)) as BackupV2Document;
     boundaryDoc.data.settings.footerNote = 'X'.repeat(padLength);
-    const previewEnvelopeBytes = Buffer.byteLength(JSON.stringify({ backup: boundaryDoc }), 'utf8');
+    const rawBoundaryBytes = Buffer.byteLength(JSON.stringify(boundaryDoc), 'utf8');
     const replaceEnvelopeBytes = Buffer.byteLength(
       JSON.stringify({
         backup: boundaryDoc,
@@ -661,8 +730,8 @@ test('SCENARIO F (HTTP Size Limits): Measures Express 10mb body parser boundary 
       }),
       'utf8',
     );
-    assert.ok(previewEnvelopeBytes <= tenMiB, `Expected preview envelope <= 10MiB, got ${previewEnvelopeBytes}`);
-    assert.ok(replaceEnvelopeBytes > tenMiB, `Expected replace envelope > 10MiB, got ${replaceEnvelopeBytes}`);
+    assert.ok(rawBoundaryBytes <= BACKUP_MAX_FILE_BYTES, `Expected raw backup <= 10MiB, got ${rawBoundaryBytes}`);
+    assert.ok(replaceEnvelopeBytes > BACKUP_MAX_FILE_BYTES, `Expected full envelope > 10MiB, got ${replaceEnvelopeBytes}`);
 
     const boundaryPreviewRes = await fetch(`${baseUrl}/api/backup/preview`, {
       method: 'POST',
@@ -681,20 +750,53 @@ test('SCENARIO F (HTTP Size Limits): Measures Express 10mb body parser boundary 
       }),
     });
     assert.equal(boundaryPreviewRes.status, 200);
-    assert.equal(boundaryImportRes.status, 413);
-    console.warn(
-      `[LIMITATION DETECTED - SCENARIO F] Backup near 10 MiB boundary (${previewEnvelopeBytes} bytes in preview -> HTTP 200; ${replaceEnvelopeBytes} bytes with replacement envelope -> HTTP 413) shows inconsistent preview/import limit headroom, and GET /api/backup/export has no warning for >10 MiB exports.`,
+    assert.equal(boundaryImportRes.status, 200);
+
+    // Just 1 byte over 10 MiB raw limit -> rejected with 413 Arabic message on export, preview, and import
+    const justOverDoc = JSON.parse(JSON.stringify(zeroNoteDoc)) as BackupV2Document;
+    justOverDoc.data.settings.footerNote = 'Z'.repeat(BACKUP_MAX_FILE_BYTES - zeroNoteBytes + 1);
+    assert.equal(
+      Buffer.byteLength(JSON.stringify(justOverDoc), 'utf8'),
+      BACKUP_MAX_FILE_BYTES + 1,
+    );
+    assert.throws(
+      () => assertBackupPayloadWithinLimit(justOverDoc),
+      (err) => err instanceof BackupHttpError && err.statusCode === 413 && err.message === FILE_SIZE_LIMIT_ERROR_MESSAGE,
     );
 
-    // Above 10 MiB (~10.5 MiB) -> rejected with 413 on preview and import
-    const overLimitDoc = JSON.parse(JSON.stringify(baseBoundaryDoc)) as BackupV2Document;
-    overLimitDoc.data.settings.footerNote = 'Y'.repeat(10_500_000);
-    const overRes = await fetch(`${baseUrl}/api/backup/preview`, {
+    const justOverPreviewRes = await fetch(`${baseUrl}/api/backup/preview`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ backup: overLimitDoc }),
+      body: JSON.stringify({ backup: justOverDoc }),
     });
-    assert.equal(overRes.status, 413);
+    assert.equal(justOverPreviewRes.status, 413);
+    const justOverPreviewBody = (await justOverPreviewRes.json()) as { error?: string };
+    assert.equal(justOverPreviewBody.error, FILE_SIZE_LIMIT_ERROR_MESSAGE);
+
+    const justOverImportRes = await fetch(`${baseUrl}/api/backup/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        backup: justOverDoc,
+        mode: 'replace_existing',
+        preRestoreToken: sampleToken,
+        confirmReplace: true,
+        confirmationPhrase: BACKUP_REPLACEMENT_CONFIRM_PHRASE,
+      }),
+    });
+    assert.equal(justOverImportRes.status, 413);
+
+    // Over 11 MiB -> rejected at Express parser middleware with Arabic 413 message
+    const overParserDoc = JSON.parse(JSON.stringify(zeroNoteDoc)) as BackupV2Document;
+    overParserDoc.data.settings.footerNote = 'Y'.repeat(11_600_000);
+    const overParserRes = await fetch(`${baseUrl}/api/backup/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup: overParserDoc }),
+    });
+    assert.equal(overParserRes.status, 413);
+    const overParserBody = (await overParserRes.json()) as { error?: string };
+    assert.equal(overParserBody.error, FILE_SIZE_LIMIT_ERROR_MESSAGE);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

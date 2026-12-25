@@ -8,6 +8,7 @@ import {
 import { useWorkshop } from '../../context/WorkshopContext';
 import type { UserRole, AppAccount } from '../../types';
 import {
+  BACKUP_MAX_FILE_BYTES,
   BACKUP_REPLACEMENT_CONFIRM_PHRASE,
   type BackupPreviewResult,
   type BackupRestoreResult,
@@ -53,6 +54,7 @@ export const SettingsView: React.FC = () => {
   const [replaceConfirmPhrase, setReplaceConfirmPhrase] = useState('');
   const [restoreResult, setRestoreResult] = useState<BackupRestoreResult | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [replaceConflictError, setReplaceConflictError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -302,13 +304,14 @@ export const SettingsView: React.FC = () => {
     setPreRestoreSnapshot(null);
     setReplaceConfirmedCheck(false);
     setReplaceConfirmPhrase('');
+    setReplaceConflictError(null);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || isPreviewing || isRestoring) return;
 
-    if (file.size > 10 * 1024 * 1024) {
+    if (file.size > BACKUP_MAX_FILE_BYTES) {
       showToast('حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح به (10 ميجابايت).', 'error');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -327,6 +330,7 @@ export const SettingsView: React.FC = () => {
         setPreRestoreSnapshot(null);
         setReplaceConfirmedCheck(false);
         setReplaceConfirmPhrase('');
+        setReplaceConflictError(null);
         setSelectedFileName(file.name);
         setSelectedBackupJson(json);
 
@@ -358,6 +362,7 @@ export const SettingsView: React.FC = () => {
 
   const handleGeneratePreRestoreBackup = async () => {
     if (isCreatingPreBackup || isRestoring) return;
+    setReplaceConflictError(null);
     setIsCreatingPreBackup(true);
     const res = await createPreRestoreBackup();
     setIsCreatingPreBackup(false);
@@ -380,6 +385,7 @@ export const SettingsView: React.FC = () => {
       return;
     }
 
+    setReplaceConflictError(null);
     setIsRestoring(true);
     const res = await restoreBackup({
       backup: selectedBackupJson,
@@ -395,7 +401,21 @@ export const SettingsView: React.FC = () => {
       resetPendingBackupSelection();
       showToast('تم استبدال واستعادة قاعدة البيانات بنجاح.', 'success');
     } else {
-      showToast(res.error || 'فشلت عملية الاستبدال وتم التراجع عن كافة التغييرات.', 'error');
+      const errorMsg = res.error || 'فشلت عملية الاستبدال وتم التراجع عن كافة التغييرات.';
+      const requiresFreshSnapshot =
+        res.requiresNewPreRestoreBackup === true ||
+        res.code === 'WORKSPACE_STATE_CHANGED' ||
+        res.code === 'PRE_RESTORE_TOKEN_INVALID' ||
+        res.statusCode === 409 ||
+        errorMsg.includes('تم تعديل بيانات الورشة بعد إنشاء نسخة الأمان');
+
+      if (requiresFreshSnapshot) {
+        setPreRestoreSnapshot(null);
+        setReplaceConfirmedCheck(false);
+        setReplaceConfirmPhrase('');
+      }
+      setReplaceConflictError(errorMsg);
+      showToast(errorMsg, 'error');
     }
   };
 
@@ -1409,6 +1429,13 @@ export const SettingsView: React.FC = () => {
                         <span>إجمالي أرصدة الخزائن الحالية: {backupPreview.destination.totalCashBalance.toLocaleString()}</span>
                       </div>
                     </div>
+
+                    {replaceConflictError && (
+                      <div className="bg-red-500/15 border border-red-500/40 rounded-xl p-3 text-xs text-red-200 whitespace-pre-line leading-relaxed">
+                        <p className="font-bold text-red-300 mb-1">تم إيقاف الاستبدال حفاظاً على اتساق البيانات:</p>
+                        <p>{replaceConflictError}</p>
+                      </div>
+                    )}
 
                     {/* Step 1: Mandatory Pre-Restore Safety Backup */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/70 border border-slate-800 rounded-xl p-3">

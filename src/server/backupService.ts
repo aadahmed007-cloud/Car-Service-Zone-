@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import * as schema from '../db/schema.ts';
 import {
@@ -25,10 +25,12 @@ import {
   vehicles,
   workOrders,
   workshopSettings,
+  workspaces,
 } from '../db/schema.ts';
 import {
   BACKUP_APPLICATION_NAME,
   BACKUP_FORMAT_VERSION,
+  BACKUP_MAX_FILE_BYTES,
   BACKUP_REPLACEMENT_CONFIRM_PHRASE,
   BACKUP_SCHEMA_VERSION,
   type BackupActivityLogRecord,
@@ -47,6 +49,7 @@ import {
   analyzeAndValidateBackupPayload,
   computeFinancialSummary,
   computeRecordCounts,
+  computeWorkspaceBusinessStateChecksum,
 } from './backupValidation.ts';
 
 export type BackupDatabaseClient = NodePgDatabase<typeof schema>;
@@ -54,6 +57,11 @@ export type BackupDatabaseClient = NodePgDatabase<typeof schema>;
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'storage', 'uploads');
 const EPHEMERAL_HMAC_KEY = crypto.randomBytes(32).toString('hex');
 const PRE_RESTORE_TOKEN_TTL_MS = 30 * 60 * 1000;
+
+export const STATE_CHANGED_CONFLICT_MESSAGE =
+  'تم تعديل بيانات الورشة بعد إنشاء نسخة الأمان.\nيرجى إنشاء نسخة أمان جديدة قبل متابعة الاستعادة.';
+export const FILE_SIZE_LIMIT_ERROR_MESSAGE =
+  'حجم ملف النسخة الاحتياطية يتجاوز الحد الأقصى المسموح به (10 ميجابايت).';
 
 export class BackupHttpError extends Error {
   readonly statusCode: number;
@@ -64,6 +72,38 @@ export class BackupHttpError extends Error {
     this.statusCode = statusCode;
     this.details = details;
   }
+}
+
+export function assertBackupPayloadWithinLimit(
+  rawPayload: unknown,
+  maxBytes = BACKUP_MAX_FILE_BYTES,
+): number {
+  let serialized: string;
+  try {
+    serialized = typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload);
+  } catch {
+    throw new BackupHttpError(400, 'تعذّر قراءة ملف النسخة الاحتياطية أو تسلسله.');
+  }
+  const byteLength = Buffer.byteLength(serialized, 'utf8');
+  if (byteLength > maxBytes) {
+    throw new BackupHttpError(413, FILE_SIZE_LIMIT_ERROR_MESSAGE, {
+      code: 'BACKUP_FILE_TOO_LARGE',
+      byteLength,
+      maxBytes,
+    });
+  }
+  return byteLength;
+}
+
+function isPgConcurrencyError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { code?: unknown; cause?: unknown };
+  if (rec.code === '40001' || rec.code === '40P01') return true;
+  if (rec.cause && typeof rec.cause === 'object') {
+    const causeCode = (rec.cause as { code?: unknown }).code;
+    return causeCode === '40001' || causeCode === '40P01';
+  }
+  return false;
 }
 
 function getBackupHmacSecret(): string {
@@ -230,126 +270,131 @@ export async function inspectDestinationWorkspaceState(
   };
 }
 
-export async function exportWorkspaceBackup(
-  dbClient: BackupDatabaseClient,
+async function readAndMapWorkspaceBusinessPayload(
+  tx: BackupDatabaseClient,
   workspaceId: number,
-): Promise<BackupV2Document> {
-  const exportedAt = new Date().toISOString();
+  fallbackIso: string,
+  options?: { lockBusinessRows?: boolean; includeLogsAndFiles?: boolean },
+): Promise<{
+  data: BackupDataPayload;
+  hasSettingsRow: boolean;
+  notes: string[];
+}> {
+  const lockBusinessRows = options?.lockBusinessRows === true;
+  const includeLogsAndFiles = options?.includeLogsAndFiles !== false;
 
-  return await dbClient.transaction(
-    async (tx) => {
-      const [
-        settingsRows,
-        customerRows,
-        vehicleRows,
-        staffRows,
-        supplierRows,
-        partRows,
-        poRows,
-        woRows,
-        invoiceRows,
-        paymentRows,
-        expenseRows,
-        cashBoxRows,
-        transferRows,
-        shiftRows,
-        supplierPaymentRows,
-        invoiceReturnRows,
-        bookingRows,
-        notifRows,
-        logRows,
-        uploadedLogoRows,
-      ] = await Promise.all([
-        tx
-          .select()
-          .from(workshopSettings)
-          .where(eq(workshopSettings.workspaceId, workspaceId))
-          .limit(1),
-        tx
-          .select()
-          .from(customers)
-          .where(eq(customers.workspaceId, workspaceId))
-          .orderBy(asc(customers.id)),
-        tx
-          .select()
-          .from(vehicles)
-          .where(eq(vehicles.workspaceId, workspaceId))
-          .orderBy(asc(vehicles.id)),
-        tx
-          .select()
-          .from(staffMembers)
-          .where(eq(staffMembers.workspaceId, workspaceId))
-          .orderBy(asc(staffMembers.id)),
-        tx
-          .select()
-          .from(suppliers)
-          .where(eq(suppliers.workspaceId, workspaceId))
-          .orderBy(asc(suppliers.id)),
-        tx
-          .select()
-          .from(parts)
-          .where(eq(parts.workspaceId, workspaceId))
-          .orderBy(asc(parts.id)),
-        tx
-          .select()
-          .from(purchaseOrders)
-          .where(eq(purchaseOrders.workspaceId, workspaceId))
-          .orderBy(asc(purchaseOrders.id)),
-        tx
-          .select()
-          .from(workOrders)
-          .where(eq(workOrders.workspaceId, workspaceId))
-          .orderBy(asc(workOrders.createdAt), asc(workOrders.id)),
-        tx
-          .select()
-          .from(invoices)
-          .where(eq(invoices.workspaceId, workspaceId))
-          .orderBy(asc(invoices.createdAt), asc(invoices.id)),
-        tx
-          .select()
-          .from(payments)
-          .where(eq(payments.workspaceId, workspaceId))
-          .orderBy(asc(payments.createdAt), asc(payments.id)),
-        tx
-          .select()
-          .from(expenses)
-          .where(eq(expenses.workspaceId, workspaceId))
-          .orderBy(asc(expenses.createdAt), asc(expenses.id)),
-        tx
-          .select()
-          .from(cashBoxes)
-          .where(eq(cashBoxes.workspaceId, workspaceId))
-          .orderBy(asc(cashBoxes.id)),
-        tx
-          .select()
-          .from(cashBoxTransfers)
-          .where(eq(cashBoxTransfers.workspaceId, workspaceId))
-          .orderBy(asc(cashBoxTransfers.createdAt), asc(cashBoxTransfers.id)),
-        tx
-          .select()
-          .from(shiftClosures)
-          .where(eq(shiftClosures.workspaceId, workspaceId))
-          .orderBy(asc(shiftClosures.createdAt), asc(shiftClosures.id)),
-        tx
-          .select()
-          .from(supplierPayments)
-          .where(eq(supplierPayments.workspaceId, workspaceId))
-          .orderBy(asc(supplierPayments.createdAt), asc(supplierPayments.id)),
-        tx
-          .select()
-          .from(invoiceReturns)
-          .where(eq(invoiceReturns.workspaceId, workspaceId))
-          .orderBy(asc(invoiceReturns.createdAt), asc(invoiceReturns.id)),
-        tx
-          .select()
-          .from(serviceBookings)
-          .where(eq(serviceBookings.workspaceId, workspaceId))
-          .orderBy(asc(serviceBookings.createdAt), asc(serviceBookings.id)),
-        tx
-          .select()
-          .from(notifications)
-          .where(eq(notifications.workspaceId, workspaceId))
-          .orderBy(asc(notifications.createdAt), asc(notifications.id)),
+  const settingsQ = tx
+    .select()
+    .from(workshopSettings)
+    .where(eq(workshopSettings.workspaceId, workspaceId))
+    .limit(1);
+  const custQ = tx
+    .select()
+    .from(customers)
+    .where(eq(customers.workspaceId, workspaceId))
+    .orderBy(asc(customers.id));
+  const vehQ = tx
+    .select()
+    .from(vehicles)
+    .where(eq(vehicles.workspaceId, workspaceId))
+    .orderBy(asc(vehicles.id));
+  const staffQ = tx
+    .select()
+    .from(staffMembers)
+    .where(eq(staffMembers.workspaceId, workspaceId))
+    .orderBy(asc(staffMembers.id));
+  const supQ = tx
+    .select()
+    .from(suppliers)
+    .where(eq(suppliers.workspaceId, workspaceId))
+    .orderBy(asc(suppliers.id));
+  const partQ = tx
+    .select()
+    .from(parts)
+    .where(eq(parts.workspaceId, workspaceId))
+    .orderBy(asc(parts.id));
+  const poQ = tx
+    .select()
+    .from(purchaseOrders)
+    .where(eq(purchaseOrders.workspaceId, workspaceId))
+    .orderBy(asc(purchaseOrders.id));
+  const woQ = tx
+    .select()
+    .from(workOrders)
+    .where(eq(workOrders.workspaceId, workspaceId))
+    .orderBy(asc(workOrders.createdAt), asc(workOrders.id));
+  const invQ = tx
+    .select()
+    .from(invoices)
+    .where(eq(invoices.workspaceId, workspaceId))
+    .orderBy(asc(invoices.createdAt), asc(invoices.id));
+  const payQ = tx
+    .select()
+    .from(payments)
+    .where(eq(payments.workspaceId, workspaceId))
+    .orderBy(asc(payments.createdAt), asc(payments.id));
+  const expQ = tx
+    .select()
+    .from(expenses)
+    .where(eq(expenses.workspaceId, workspaceId))
+    .orderBy(asc(expenses.createdAt), asc(expenses.id));
+  const cbQ = tx
+    .select()
+    .from(cashBoxes)
+    .where(eq(cashBoxes.workspaceId, workspaceId))
+    .orderBy(asc(cashBoxes.id));
+  const trQ = tx
+    .select()
+    .from(cashBoxTransfers)
+    .where(eq(cashBoxTransfers.workspaceId, workspaceId))
+    .orderBy(asc(cashBoxTransfers.createdAt), asc(cashBoxTransfers.id));
+  const shiftQ = tx
+    .select()
+    .from(shiftClosures)
+    .where(eq(shiftClosures.workspaceId, workspaceId))
+    .orderBy(asc(shiftClosures.createdAt), asc(shiftClosures.id));
+  const spQ = tx
+    .select()
+    .from(supplierPayments)
+    .where(eq(supplierPayments.workspaceId, workspaceId))
+    .orderBy(asc(supplierPayments.createdAt), asc(supplierPayments.id));
+  const retQ = tx
+    .select()
+    .from(invoiceReturns)
+    .where(eq(invoiceReturns.workspaceId, workspaceId))
+    .orderBy(asc(invoiceReturns.createdAt), asc(invoiceReturns.id));
+  const bookQ = tx
+    .select()
+    .from(serviceBookings)
+    .where(eq(serviceBookings.workspaceId, workspaceId))
+    .orderBy(asc(serviceBookings.createdAt), asc(serviceBookings.id));
+  const notifQ = tx
+    .select()
+    .from(notifications)
+    .where(eq(notifications.workspaceId, workspaceId))
+    .orderBy(asc(notifications.createdAt), asc(notifications.id));
+
+  const settingsRows = await (lockBusinessRows ? settingsQ.for('update') : settingsQ);
+  const customerRows = await (lockBusinessRows ? custQ.for('update') : custQ);
+  const vehicleRows = await (lockBusinessRows ? vehQ.for('update') : vehQ);
+  const staffRows = await (lockBusinessRows ? staffQ.for('update') : staffQ);
+  const supplierRows = await (lockBusinessRows ? supQ.for('update') : supQ);
+  const partRows = await (lockBusinessRows ? partQ.for('update') : partQ);
+  const poRows = await (lockBusinessRows ? poQ.for('update') : poQ);
+  const woRows = await (lockBusinessRows ? woQ.for('update') : woQ);
+  const invoiceRows = await (lockBusinessRows ? invQ.for('update') : invQ);
+  const paymentRows = await (lockBusinessRows ? payQ.for('update') : payQ);
+  const expenseRows = await (lockBusinessRows ? expQ.for('update') : expQ);
+  const cashBoxRows = await (lockBusinessRows ? cbQ.for('update') : cbQ);
+  const transferRows = await (lockBusinessRows ? trQ.for('update') : trQ);
+  const shiftRows = await (lockBusinessRows ? shiftQ.for('update') : shiftQ);
+  const supplierPaymentRows = await (lockBusinessRows ? spQ.for('update') : spQ);
+  const invoiceReturnRows = await (lockBusinessRows ? retQ.for('update') : retQ);
+  const bookingRows = await (lockBusinessRows ? bookQ.for('update') : bookQ);
+  const notifRows = await (lockBusinessRows ? notifQ.for('update') : notifQ);
+
+  const [logRows, uploadedLogoRows] = includeLogsAndFiles
+    ? await Promise.all([
         tx
           .select({
             id: activityLogs.id,
@@ -373,162 +418,264 @@ export async function exportWorkspaceBackup(
           .from(uploadedFiles)
           .where(eq(uploadedFiles.workspaceId, workspaceId))
           .orderBy(asc(uploadedFiles.createdAt), asc(uploadedFiles.id)),
-      ]);
+      ])
+    : [[], []];
 
-      const rawSettings = settingsRows[0];
-      const notes: string[] = [];
-      if (!rawSettings) {
-        notes.push('لم يُعثر على سجل إعدادات مخصص للورشة؛ تم تضمين القيم الافتراضية.');
-      }
+  const rawSettings = settingsRows[0];
+  const notes: string[] = [];
+  if (!rawSettings) {
+    notes.push('لم يُعثر على سجل إعدادات مخصص للورشة؛ تم تضمين القيم الافتراضية.');
+  }
 
-      const settingsLogoUrl = rawSettings?.logoUrl || '';
-      if (settingsLogoUrl.startsWith('/api/public/logo/')) {
-        notes.push(
-          'تم حفظ البيانات الوصفية لشعار الورشة المرفوع في (uploadedLogoFiles)، بينما ملف الصورة الثنائي على القرص غير مدمج داخل ملف JSON وقد يلزم إعادة رفعه عند الاستعادة لخادم مختلف.',
-        );
-      }
+  const settingsLogoUrl = rawSettings?.logoUrl || '';
+  if (settingsLogoUrl.startsWith('/api/public/logo/')) {
+    notes.push(
+      'تم حفظ البيانات الوصفية لشعار الورشة المرفوع في (uploadedLogoFiles)، بينما ملف الصورة الثنائي على القرص غير مدمج داخل ملف JSON وقد يلزم إعادة رفعه عند الاستعادة لخادم مختلف.',
+    );
+  }
 
-      const data: BackupDataPayload = {
-        settings: rawSettings
-          ? {
-              name: rawSettings.name,
-              tagline: rawSettings.tagline,
-              phone: rawSettings.phone,
-              email: rawSettings.email,
-              address: rawSettings.address,
-              vatNumber: rawSettings.vatNumber,
-              vatPercentage: rawSettings.vatPercentage,
-              currency: rawSettings.currency,
-              invoicePrefix: rawSettings.invoicePrefix,
-              workOrderPrefix: rawSettings.workOrderPrefix,
-              footerNote: rawSettings.footerNote,
-              logoUrl: rawSettings.logoUrl || '',
-              updatedAt: toIsoDate(rawSettings.updatedAt, exportedAt),
-            }
-          : {
-              name: BACKUP_APPLICATION_NAME,
-              tagline: 'مركز صيانة سيارات معتمد',
-              phone: '',
-              email: '',
-              address: '',
-              vatNumber: '',
-              vatPercentage: 14,
-              currency: 'ج.م',
-              invoicePrefix: 'INV-2026-',
-              workOrderPrefix: 'JC-2026-',
-              footerNote: 'شكراً لتعاملكم معنا',
-              logoUrl: '',
-              updatedAt: exportedAt,
-            },
-        customers: customerRows.map(({ workspaceId: _w, ...c }) => ({
-          ...c,
-          email: c.email ?? undefined,
-          address: c.address ?? undefined,
-          notes: c.notes ?? undefined,
-        })),
-        vehicles: vehicleRows.map(({ workspaceId: _w, ...v }) => v),
-        staffMembers: staffRows.map(({ workspaceId: _w, createdAt, ...s }) => ({
-          ...s,
-          role: s.role as BackupDataPayload['staffMembers'][number]['role'],
-          avatar: s.avatar ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        suppliers: supplierRows.map(({ workspaceId: _w, ...s }) => ({
-          ...s,
-          email: s.email ?? undefined,
-          address: s.address ?? undefined,
-        })),
-        parts: partRows.map(({ workspaceId: _w, ...p }) => ({
-          ...p,
-          status: p.status as BackupDataPayload['parts'][number]['status'],
-          supplierId: p.supplierId ?? undefined,
-          supplierName: p.supplierName ?? undefined,
-        })),
-        purchaseOrders: poRows.map(({ workspaceId: _w, ...po }) => ({
-          ...po,
-          status: po.status as BackupDataPayload['purchaseOrders'][number]['status'],
-          receivedDate: po.receivedDate ?? undefined,
-        })),
-        workOrders: woRows.map(({ workspaceId: _w, createdAt, ...w }) => ({
-          ...w,
-          status: w.status as BackupDataPayload['workOrders'][number]['status'],
-          inspectionNotes: w.inspectionNotes ?? undefined,
-          estimatedCompletionDate: w.estimatedCompletionDate ?? undefined,
-          completionDate: w.completionDate ?? undefined,
-          invoiceId: w.invoiceId ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        invoices: invoiceRows.map(({ workspaceId: _w, createdAt, ...inv }) => ({
-          ...inv,
-          status: inv.status as BackupDataPayload['invoices'][number]['status'],
-          paymentMethod: (inv.paymentMethod ?? undefined) as BackupDataPayload['invoices'][number]['paymentMethod'],
-          cashBox: inv.cashBox ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        payments: paymentRows.map(({ workspaceId: _w, createdAt, ...p }) => ({
-          ...p,
-          paymentMethod: p.paymentMethod as BackupDataPayload['payments'][number]['paymentMethod'],
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        expenses: expenseRows.map(({ workspaceId: _w, createdAt, ...e }) => ({
-          ...e,
-          category: e.category as BackupDataPayload['expenses'][number]['category'],
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        cashBoxes: cashBoxRows.map(({ workspaceId: _w, ...cb }) => cb),
-        cashBoxTransfers: transferRows.map(({ workspaceId: _w, createdAt, ...t }) => ({
-          ...t,
-          notes: t.notes ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        shiftClosures: shiftRows.map(({ workspaceId: _w, createdAt, ...s }) => ({
-          ...s,
-          notes: s.notes ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        supplierPayments: supplierPaymentRows.map(({ workspaceId: _w, createdAt, ...sp }) => ({
-          ...sp,
-          paymentMethod: sp.paymentMethod as BackupDataPayload['supplierPayments'][number]['paymentMethod'],
-          purchaseOrderId: sp.purchaseOrderId ?? undefined,
-          notes: sp.notes ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        invoiceReturns: invoiceReturnRows.map(({ workspaceId: _w, createdAt, ...ir }) => ({
-          ...ir,
-          workOrderId: ir.workOrderId ?? undefined,
-          refundCashBox: ir.refundCashBox ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        serviceBookings: bookingRows.map(({ workspaceId: _w, createdAt, ...b }) => ({
-          ...b,
-          kind: b.kind as BackupDataPayload['serviceBookings'][number]['kind'],
-          status: b.status as BackupDataPayload['serviceBookings'][number]['status'],
-          scheduledTime: b.scheduledTime ?? undefined,
-          notes: b.notes ?? undefined,
-          workOrderId: b.workOrderId ?? undefined,
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        notifications: notifRows.map(({ workspaceId: _w, createdAt, ...n }) => ({
-          ...n,
-          type: n.type as BackupDataPayload['notifications'][number]['type'],
-          createdAt: toIsoDate(createdAt, exportedAt),
-        })),
-        historicalActivityLogs: logRows.map((log): BackupActivityLogRecord => ({
-          id: log.id,
-          userName: log.userName,
-          action: log.action,
-          details: log.details,
-          severity: log.severity as BackupActivityLogRecord['severity'],
-          timestamp: log.timestamp,
-          createdAt: toIsoDate(log.createdAt, exportedAt),
-        })),
-        uploadedLogoFiles: uploadedLogoRows.map((u) => ({
-          id: u.id,
-          mimeType: u.mimeType,
-          sizeBytes: u.sizeBytes,
-          createdAt: toIsoDate(u.createdAt, exportedAt),
-        })),
-      };
+  const data: BackupDataPayload = {
+    settings: rawSettings
+      ? {
+          name: rawSettings.name,
+          tagline: rawSettings.tagline,
+          phone: rawSettings.phone,
+          email: rawSettings.email,
+          address: rawSettings.address,
+          vatNumber: rawSettings.vatNumber,
+          vatPercentage: rawSettings.vatPercentage,
+          currency: rawSettings.currency,
+          invoicePrefix: rawSettings.invoicePrefix,
+          workOrderPrefix: rawSettings.workOrderPrefix,
+          footerNote: rawSettings.footerNote,
+          logoUrl: rawSettings.logoUrl || '',
+          updatedAt: toIsoDate(rawSettings.updatedAt, fallbackIso),
+        }
+      : {
+          name: BACKUP_APPLICATION_NAME,
+          tagline: 'مركز صيانة سيارات معتمد',
+          phone: '',
+          email: '',
+          address: '',
+          vatNumber: '',
+          vatPercentage: 14,
+          currency: 'ج.م',
+          invoicePrefix: 'INV-2026-',
+          workOrderPrefix: 'JC-2026-',
+          footerNote: 'شكراً لتعاملكم معنا',
+          logoUrl: '',
+          updatedAt: fallbackIso,
+        },
+    customers: customerRows.map(({ workspaceId: _w, ...c }) => ({
+      ...c,
+      email: c.email ?? undefined,
+      address: c.address ?? undefined,
+      notes: c.notes ?? undefined,
+    })),
+    vehicles: vehicleRows.map(({ workspaceId: _w, ...v }) => v),
+    staffMembers: staffRows.map(({ workspaceId: _w, createdAt, ...s }) => ({
+      ...s,
+      role: s.role as BackupDataPayload['staffMembers'][number]['role'],
+      avatar: s.avatar ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    suppliers: supplierRows.map(({ workspaceId: _w, ...s }) => ({
+      ...s,
+      email: s.email ?? undefined,
+      address: s.address ?? undefined,
+    })),
+    parts: partRows.map(({ workspaceId: _w, ...p }) => ({
+      ...p,
+      status: p.status as BackupDataPayload['parts'][number]['status'],
+      supplierId: p.supplierId ?? undefined,
+      supplierName: p.supplierName ?? undefined,
+    })),
+    purchaseOrders: poRows.map(({ workspaceId: _w, ...po }) => ({
+      ...po,
+      status: po.status as BackupDataPayload['purchaseOrders'][number]['status'],
+      receivedDate: po.receivedDate ?? undefined,
+    })),
+    workOrders: woRows.map(({ workspaceId: _w, createdAt, ...w }) => ({
+      ...w,
+      status: w.status as BackupDataPayload['workOrders'][number]['status'],
+      inspectionNotes: w.inspectionNotes ?? undefined,
+      estimatedCompletionDate: w.estimatedCompletionDate ?? undefined,
+      completionDate: w.completionDate ?? undefined,
+      invoiceId: w.invoiceId ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    invoices: invoiceRows.map(({ workspaceId: _w, createdAt, ...inv }) => ({
+      ...inv,
+      status: inv.status as BackupDataPayload['invoices'][number]['status'],
+      paymentMethod: (inv.paymentMethod ?? undefined) as BackupDataPayload['invoices'][number]['paymentMethod'],
+      cashBox: inv.cashBox ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    payments: paymentRows.map(({ workspaceId: _w, createdAt, ...p }) => ({
+      ...p,
+      paymentMethod: p.paymentMethod as BackupDataPayload['payments'][number]['paymentMethod'],
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    expenses: expenseRows.map(({ workspaceId: _w, createdAt, ...e }) => ({
+      ...e,
+      category: e.category as BackupDataPayload['expenses'][number]['category'],
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    cashBoxes: cashBoxRows.map(({ workspaceId: _w, ...cb }) => cb),
+    cashBoxTransfers: transferRows.map(({ workspaceId: _w, createdAt, ...t }) => ({
+      ...t,
+      notes: t.notes ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    shiftClosures: shiftRows.map(({ workspaceId: _w, createdAt, ...s }) => ({
+      ...s,
+      notes: s.notes ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    supplierPayments: supplierPaymentRows.map(({ workspaceId: _w, createdAt, ...sp }) => ({
+      ...sp,
+      paymentMethod: sp.paymentMethod as BackupDataPayload['supplierPayments'][number]['paymentMethod'],
+      purchaseOrderId: sp.purchaseOrderId ?? undefined,
+      notes: sp.notes ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    invoiceReturns: invoiceReturnRows.map(({ workspaceId: _w, createdAt, ...ir }) => ({
+      ...ir,
+      workOrderId: ir.workOrderId ?? undefined,
+      refundCashBox: ir.refundCashBox ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    serviceBookings: bookingRows.map(({ workspaceId: _w, createdAt, ...b }) => ({
+      ...b,
+      kind: b.kind as BackupDataPayload['serviceBookings'][number]['kind'],
+      status: b.status as BackupDataPayload['serviceBookings'][number]['status'],
+      scheduledTime: b.scheduledTime ?? undefined,
+      notes: b.notes ?? undefined,
+      workOrderId: b.workOrderId ?? undefined,
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    notifications: notifRows.map(({ workspaceId: _w, createdAt, ...n }) => ({
+      ...n,
+      type: n.type as BackupDataPayload['notifications'][number]['type'],
+      createdAt: toIsoDate(createdAt, fallbackIso),
+    })),
+    historicalActivityLogs: logRows.map((log): BackupActivityLogRecord => ({
+      id: log.id,
+      userName: log.userName,
+      action: log.action,
+      details: log.details,
+      severity: log.severity as BackupActivityLogRecord['severity'],
+      timestamp: log.timestamp,
+      createdAt: toIsoDate(log.createdAt, fallbackIso),
+    })),
+    uploadedLogoFiles: uploadedLogoRows.map((u) => ({
+      id: u.id,
+      mimeType: u.mimeType,
+      sizeBytes: u.sizeBytes,
+      createdAt: toIsoDate(u.createdAt, fallbackIso),
+    })),
+  };
+
+  return { data, hasSettingsRow: Boolean(rawSettings), notes };
+}
+
+function buildDestinationStateFromPayload(
+  data: BackupDataPayload,
+  activityLogsCount: number,
+): DestinationWorkspaceState {
+  const counts = {
+    customers: data.customers.length,
+    vehicles: data.vehicles.length,
+    staffMembers: data.staffMembers.length,
+    suppliers: data.suppliers.length,
+    parts: data.parts.length,
+    purchaseOrders: data.purchaseOrders.length,
+    workOrders: data.workOrders.length,
+    invoices: data.invoices.length,
+    payments: data.payments.length,
+    expenses: data.expenses.length,
+    cashBoxes: data.cashBoxes.length,
+    cashBoxTransfers: data.cashBoxTransfers.length,
+    shiftClosures: data.shiftClosures.length,
+    supplierPayments: data.supplierPayments.length,
+    invoiceReturns: data.invoiceReturns.length,
+    serviceBookings: data.serviceBookings.length,
+    notifications: data.notifications.length,
+    activityLogs: activityLogsCount,
+  };
+
+  const nonZeroCashBoxes = data.cashBoxes.filter((cb) => Math.abs(cb.balance) > 0.001).length;
+  const totalCashBalance = roundMoneyValue(data.cashBoxes.reduce((s, cb) => s + cb.balance, 0));
+
+  const isEmptyOrPrepared =
+    counts.customers === 0 &&
+    counts.vehicles === 0 &&
+    counts.suppliers === 0 &&
+    counts.parts === 0 &&
+    counts.purchaseOrders === 0 &&
+    counts.workOrders === 0 &&
+    counts.invoices === 0 &&
+    counts.payments === 0 &&
+    counts.expenses === 0 &&
+    counts.cashBoxTransfers === 0 &&
+    counts.shiftClosures === 0 &&
+    counts.supplierPayments === 0 &&
+    counts.invoiceReturns === 0 &&
+    counts.serviceBookings === 0 &&
+    counts.notifications === 0 &&
+    nonZeroCashBoxes === 0;
+
+  const willBeReplacedLabelsAr: string[] = [];
+  const labelMap: Array<[keyof typeof counts, string]> = [
+    ['customers', COLLECTION_LABELS_AR.customers],
+    ['vehicles', COLLECTION_LABELS_AR.vehicles],
+    ['staffMembers', COLLECTION_LABELS_AR.staffMembers],
+    ['suppliers', COLLECTION_LABELS_AR.suppliers],
+    ['parts', COLLECTION_LABELS_AR.parts],
+    ['purchaseOrders', COLLECTION_LABELS_AR.purchaseOrders],
+    ['workOrders', COLLECTION_LABELS_AR.workOrders],
+    ['invoices', COLLECTION_LABELS_AR.invoices],
+    ['payments', COLLECTION_LABELS_AR.payments],
+    ['expenses', COLLECTION_LABELS_AR.expenses],
+    ['cashBoxes', COLLECTION_LABELS_AR.cashBoxes],
+    ['cashBoxTransfers', COLLECTION_LABELS_AR.cashBoxTransfers],
+    ['shiftClosures', COLLECTION_LABELS_AR.shiftClosures],
+    ['supplierPayments', COLLECTION_LABELS_AR.supplierPayments],
+    ['invoiceReturns', COLLECTION_LABELS_AR.invoiceReturns],
+    ['serviceBookings', COLLECTION_LABELS_AR.serviceBookings],
+    ['notifications', COLLECTION_LABELS_AR.notifications],
+  ];
+  for (const [k, label] of labelMap) {
+    if (counts[k] > 0) {
+      willBeReplacedLabelsAr.push(`${label}: ${counts[k]}`);
+    }
+  }
+  willBeReplacedLabelsAr.push(`${COLLECTION_LABELS_AR.settings} (الإعدادات الحالية)`);
+
+  return {
+    isEmptyOrPrepared,
+    counts,
+    nonZeroCashBoxes,
+    totalCashBalance,
+    willBeReplacedLabelsAr,
+  };
+}
+
+export async function exportWorkspaceBackup(
+  dbClient: BackupDatabaseClient,
+  workspaceId: number,
+  options?: { enforceMaxSize?: boolean },
+): Promise<BackupV2Document> {
+  const exportedAt = new Date().toISOString();
+
+  const doc = await dbClient.transaction(
+    async (tx) => {
+      const { data, notes } = await readAndMapWorkspaceBusinessPayload(
+        tx as unknown as BackupDatabaseClient,
+        workspaceId,
+        exportedAt,
+        { lockBusinessRows: false, includeLogsAndFiles: true },
+      );
 
       const recordCounts = computeRecordCounts(data);
       const financialSummary = computeFinancialSummary(data);
@@ -549,6 +696,12 @@ export async function exportWorkspaceBackup(
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' },
   );
+
+  if (options?.enforceMaxSize !== false) {
+    assertBackupPayloadWithinLimit(doc);
+  }
+
+  return doc;
 }
 
 async function checkUploadedLogoAvailability(
@@ -586,6 +739,7 @@ export async function validateAndPreviewBackup(
   targetWorkspaceId: number,
   rawPayload: unknown,
 ): Promise<BackupPreviewResult> {
+  assertBackupPayloadWithinLimit(rawPayload);
   const analysis = analyzeAndValidateBackupPayload(rawPayload);
   const destination = await inspectDestinationWorkspaceState(dbClient, targetWorkspaceId);
 
@@ -696,7 +850,7 @@ export async function createPreRestoreSnapshot(
   workspaceId: number,
   userId: number,
 ): Promise<PreRestoreSnapshotResponse> {
-  const backup = await exportWorkspaceBackup(dbClient, workspaceId);
+  const backup = await exportWorkspaceBackup(dbClient, workspaceId, { enforceMaxSize: false });
   const verification = analyzeAndValidateBackupPayload(backup);
   if (!verification.isValidForRestore) {
     throw new BackupHttpError(
@@ -704,10 +858,7 @@ export async function createPreRestoreSnapshot(
       `تعذّر التحقق من سلامة نسخة الأمان الحالية للورشة: ${verification.errors[0] || 'بيانات غير متسقة'}.`,
     );
   }
-  const checksum = crypto
-    .createHash('sha256')
-    .update(JSON.stringify(backup))
-    .digest('hex');
+  const checksum = computeWorkspaceBusinessStateChecksum(backup.data);
   const preRestoreToken = issuePreRestoreToken({ workspaceId, userId, checksum });
   return {
     backup,
@@ -726,6 +877,23 @@ function setsEqual(a: Set<string>, b: Set<string>): boolean {
   return true;
 }
 
+async function deleteAndVerifyLockedIds(
+  tableLabel: string,
+  expectedIds: string[],
+  deletePromise: Promise<Array<{ id: string }>>,
+): Promise<void> {
+  const deletedRows = await deletePromise;
+  const expectedSet = new Set(expectedIds);
+  const deletedSet = new Set(deletedRows.map((row) => row.id));
+  if (!setsEqual(expectedSet, deletedSet)) {
+    throw new BackupHttpError(409, STATE_CHANGED_CONFLICT_MESSAGE, {
+      code: 'WORKSPACE_STATE_CHANGED',
+      requiresNewPreRestoreBackup: true,
+      table: tableLabel,
+    });
+  }
+}
+
 export interface RestoreBackupOptions {
   workspaceId: number;
   userId: number | null;
@@ -736,6 +904,7 @@ export interface RestoreBackupOptions {
   preRestoreToken?: string;
   confirmReplace?: boolean;
   confirmationPhrase?: string;
+  onBeforeDeleteForTest?: (tx: BackupDatabaseClient) => Promise<void>;
   onBeforeCommitForTest?: (tx: BackupDatabaseClient) => Promise<void>;
 }
 
@@ -743,6 +912,8 @@ export async function restoreWorkspaceBackup(
   dbClient: BackupDatabaseClient,
   options: RestoreBackupOptions,
 ): Promise<BackupRestoreResult> {
+  assertBackupPayloadWithinLimit(options.rawPayload);
+
   const analysis = analyzeAndValidateBackupPayload(options.rawPayload);
   if (!analysis.isValidForRestore || !analysis.normalizedData) {
     throw new BackupHttpError(
@@ -763,61 +934,178 @@ export async function restoreWorkspaceBackup(
   const restoredAtIso = now.toISOString();
   const warnings = [...analysis.warnings];
 
-  const txOutcome = await dbClient.transaction(async (tx) => {
-    const destState = await inspectDestinationWorkspaceState(tx, options.workspaceId);
+  let txOutcome: {
+    restoredCounts: BackupRecordCounts;
+    preservedExistingAuditLogsCount: number;
+  };
 
-    if (requestedMode === 'empty_workspace') {
-      if (!destState.isEmptyOrPrepared) {
-        throw new BackupHttpError(
-          409,
-          'الورشة الحالية تحتوي بالفعل على بيانات تشغيلية أو أرصدة مالية، ولا يُسمح بالاستعادة المباشرة أو الدمج العشوائي. استخدم مسار الاستبدال الصريح مع تنزيل نسخة أمان أولاً.',
-          { destination: destState },
-        );
-      }
-    } else if (requestedMode === 'replace_existing') {
-      if (options.confirmReplace !== true || options.confirmationPhrase !== BACKUP_REPLACEMENT_CONFIRM_PHRASE) {
-        throw new BackupHttpError(
-          400,
-          `يتطلب استبدال البيانات الحالية تأكيداً صريحاً من المالك وكتابة عبارة "${BACKUP_REPLACEMENT_CONFIRM_PHRASE}".`,
-        );
-      }
-      const tokenCheck = verifyPreRestoreToken(
-        options.preRestoreToken,
-        options.workspaceId,
-        options.userId ?? 0,
+  try {
+    txOutcome = await dbClient.transaction(async (tx) => {
+      // Serialize concurrent restore transactions on the same workspace and lock its root row.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${910000 + options.workspaceId}::bigint)`);
+      await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.id, options.workspaceId))
+        .for('update');
+
+      const [lockedSnapshot, existingLogRows] = await Promise.all([
+        readAndMapWorkspaceBusinessPayload(
+          tx as unknown as BackupDatabaseClient,
+          options.workspaceId,
+          restoredAtIso,
+          { lockBusinessRows: true, includeLogsAndFiles: false },
+        ),
+        tx
+          .select({ id: activityLogs.id })
+          .from(activityLogs)
+          .where(eq(activityLogs.workspaceId, options.workspaceId)),
+      ]);
+
+      const destState = buildDestinationStateFromPayload(
+        lockedSnapshot.data,
+        existingLogRows.length,
       );
-      if (!tokenCheck.valid) {
-        const failReason = 'reason' in tokenCheck ? tokenCheck.reason : 'رمز غير صالح';
-        throw new BackupHttpError(
-          409,
-          `تم رفض الاستبدال لأن نسخة الأمان المسبقة غير موثّقة أو منتهية: ${failReason}`,
+
+      if (requestedMode === 'empty_workspace') {
+        if (!destState.isEmptyOrPrepared) {
+          throw new BackupHttpError(
+            409,
+            'الورشة الحالية تحتوي بالفعل على بيانات تشغيلية أو أرصدة مالية، ولا يُسمح بالاستعادة المباشرة أو الدمج العشوائي. استخدم مسار الاستبدال الصريح مع تنزيل نسخة أمان أولاً.',
+            { destination: destState },
+          );
+        }
+      } else if (requestedMode === 'replace_existing') {
+        if (options.confirmReplace !== true || options.confirmationPhrase !== BACKUP_REPLACEMENT_CONFIRM_PHRASE) {
+          throw new BackupHttpError(
+            400,
+            `يتطلب استبدال البيانات الحالية تأكيداً صريحاً من المالك وكتابة عبارة "${BACKUP_REPLACEMENT_CONFIRM_PHRASE}".`,
+          );
+        }
+        const tokenCheck = verifyPreRestoreToken(
+          options.preRestoreToken,
+          options.workspaceId,
+          options.userId ?? 0,
         );
+        if (!tokenCheck.valid) {
+          const failReason = 'reason' in tokenCheck ? tokenCheck.reason : 'رمز غير صالح';
+          throw new BackupHttpError(
+            409,
+            `تم رفض الاستبدال لأن نسخة الأمان المسبقة غير موثّقة أو منتهية: ${failReason}`,
+            {
+              code: 'PRE_RESTORE_TOKEN_INVALID',
+              requiresNewPreRestoreBackup: true,
+            },
+          );
+        }
+
+        const currentChecksum = computeWorkspaceBusinessStateChecksum(lockedSnapshot.data);
+        if (currentChecksum !== tokenCheck.checksum) {
+          throw new BackupHttpError(409, STATE_CHANGED_CONFLICT_MESSAGE, {
+            code: 'WORKSPACE_STATE_CHANGED',
+            requiresNewPreRestoreBackup: true,
+            expectedChecksum: tokenCheck.checksum,
+            currentChecksum,
+          });
+        }
+      } else {
+        throw new BackupHttpError(400, 'وضع الاستعادة المطلوب غير مدعوم.');
       }
-    } else {
-      throw new BackupHttpError(400, 'وضع الاستعادة المطلوب غير مدعوم.');
-    }
 
-    const preservedExistingAuditLogsCount = destState.counts.activityLogs;
+      if (options.onBeforeDeleteForTest) {
+        await options.onBeforeDeleteForTest(tx as unknown as BackupDatabaseClient);
+      }
 
-    // 1. Delete existing operational business records in reverse dependency order.
-    //    NEVER delete activity_logs, users, user_sessions, or workspaces.
-    await tx.delete(payments).where(eq(payments.workspaceId, options.workspaceId));
-    await tx.delete(invoiceReturns).where(eq(invoiceReturns.workspaceId, options.workspaceId));
-    await tx.delete(invoices).where(eq(invoices.workspaceId, options.workspaceId));
-    await tx.delete(workOrders).where(eq(workOrders.workspaceId, options.workspaceId));
-    await tx.delete(supplierPayments).where(eq(supplierPayments.workspaceId, options.workspaceId));
-    await tx.delete(purchaseOrders).where(eq(purchaseOrders.workspaceId, options.workspaceId));
-    await tx.delete(serviceBookings).where(eq(serviceBookings.workspaceId, options.workspaceId));
-    await tx.delete(expenses).where(eq(expenses.workspaceId, options.workspaceId));
-    await tx.delete(cashBoxTransfers).where(eq(cashBoxTransfers.workspaceId, options.workspaceId));
-    await tx.delete(shiftClosures).where(eq(shiftClosures.workspaceId, options.workspaceId));
-    await tx.delete(vehicles).where(eq(vehicles.workspaceId, options.workspaceId));
-    await tx.delete(customers).where(eq(customers.workspaceId, options.workspaceId));
-    await tx.delete(parts).where(eq(parts.workspaceId, options.workspaceId));
-    await tx.delete(suppliers).where(eq(suppliers.workspaceId, options.workspaceId));
-    await tx.delete(notifications).where(eq(notifications.workspaceId, options.workspaceId));
-    await tx.delete(staffMembers).where(eq(staffMembers.workspaceId, options.workspaceId));
-    await tx.delete(cashBoxes).where(eq(cashBoxes.workspaceId, options.workspaceId));
+      const preservedExistingAuditLogsCount = destState.counts.activityLogs;
+      const lockedData = lockedSnapshot.data;
+
+      // 1. Delete existing operational business records in reverse dependency order and assert exact locked ID sets.
+      //    NEVER delete activity_logs, users, user_sessions, or workspaces.
+      await deleteAndVerifyLockedIds(
+        'payments',
+        lockedData.payments.map((r) => r.id),
+        tx.delete(payments).where(eq(payments.workspaceId, options.workspaceId)).returning({ id: payments.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'invoiceReturns',
+        lockedData.invoiceReturns.map((r) => r.id),
+        tx.delete(invoiceReturns).where(eq(invoiceReturns.workspaceId, options.workspaceId)).returning({ id: invoiceReturns.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'invoices',
+        lockedData.invoices.map((r) => r.id),
+        tx.delete(invoices).where(eq(invoices.workspaceId, options.workspaceId)).returning({ id: invoices.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'workOrders',
+        lockedData.workOrders.map((r) => r.id),
+        tx.delete(workOrders).where(eq(workOrders.workspaceId, options.workspaceId)).returning({ id: workOrders.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'supplierPayments',
+        lockedData.supplierPayments.map((r) => r.id),
+        tx.delete(supplierPayments).where(eq(supplierPayments.workspaceId, options.workspaceId)).returning({ id: supplierPayments.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'purchaseOrders',
+        lockedData.purchaseOrders.map((r) => r.id),
+        tx.delete(purchaseOrders).where(eq(purchaseOrders.workspaceId, options.workspaceId)).returning({ id: purchaseOrders.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'serviceBookings',
+        lockedData.serviceBookings.map((r) => r.id),
+        tx.delete(serviceBookings).where(eq(serviceBookings.workspaceId, options.workspaceId)).returning({ id: serviceBookings.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'expenses',
+        lockedData.expenses.map((r) => r.id),
+        tx.delete(expenses).where(eq(expenses.workspaceId, options.workspaceId)).returning({ id: expenses.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'cashBoxTransfers',
+        lockedData.cashBoxTransfers.map((r) => r.id),
+        tx.delete(cashBoxTransfers).where(eq(cashBoxTransfers.workspaceId, options.workspaceId)).returning({ id: cashBoxTransfers.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'shiftClosures',
+        lockedData.shiftClosures.map((r) => r.id),
+        tx.delete(shiftClosures).where(eq(shiftClosures.workspaceId, options.workspaceId)).returning({ id: shiftClosures.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'vehicles',
+        lockedData.vehicles.map((r) => r.id),
+        tx.delete(vehicles).where(eq(vehicles.workspaceId, options.workspaceId)).returning({ id: vehicles.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'customers',
+        lockedData.customers.map((r) => r.id),
+        tx.delete(customers).where(eq(customers.workspaceId, options.workspaceId)).returning({ id: customers.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'parts',
+        lockedData.parts.map((r) => r.id),
+        tx.delete(parts).where(eq(parts.workspaceId, options.workspaceId)).returning({ id: parts.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'suppliers',
+        lockedData.suppliers.map((r) => r.id),
+        tx.delete(suppliers).where(eq(suppliers.workspaceId, options.workspaceId)).returning({ id: suppliers.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'notifications',
+        lockedData.notifications.map((r) => r.id),
+        tx.delete(notifications).where(eq(notifications.workspaceId, options.workspaceId)).returning({ id: notifications.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'staffMembers',
+        lockedData.staffMembers.map((r) => r.id),
+        tx.delete(staffMembers).where(eq(staffMembers.workspaceId, options.workspaceId)).returning({ id: staffMembers.id }),
+      );
+      await deleteAndVerifyLockedIds(
+        'cashBoxes',
+        lockedData.cashBoxes.map((r) => r.id),
+        tx.delete(cashBoxes).where(eq(cashBoxes.workspaceId, options.workspaceId)).returning({ id: cashBoxes.id }),
+      );
 
     // 2. Restore workshop settings without side effects
     const settingsValues = {
@@ -1410,11 +1698,20 @@ export async function restoreWorkspaceBackup(
       createdAt: now,
     });
 
-    return {
-      restoredCounts: sourceCounts,
-      preservedExistingAuditLogsCount,
-    };
-  });
+      return {
+        restoredCounts: sourceCounts,
+        preservedExistingAuditLogsCount,
+      };
+    });
+  } catch (err) {
+    if (isPgConcurrencyError(err)) {
+      throw new BackupHttpError(409, STATE_CHANGED_CONFLICT_MESSAGE, {
+        code: 'WORKSPACE_STATE_CHANGED',
+        requiresNewPreRestoreBackup: true,
+      });
+    }
+    throw err;
+  }
 
   return {
     ok: true,

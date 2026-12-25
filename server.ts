@@ -222,9 +222,9 @@ const mutationLimiter = rateLimit({
 app.use('/api', mutationLimiter);
 app.use('/api', apiLimiter);
 
-// Tighter body size limits per route
-app.use('/api/backup/import', express.json({ limit: '10mb' }));
-app.use('/api/backup/preview', express.json({ limit: '10mb' }));
+// Tighter body size limits per route (11mb parser gives JSON wrapper headroom over the 10 MiB raw backup limit)
+app.use('/api/backup/import', express.json({ limit: '11mb' }));
+app.use('/api/backup/preview', express.json({ limit: '11mb' }));
 app.use('/api/upload/logo', express.json({ limit: '4mb' }));
 app.use('/api', express.json({ limit: '2mb' }));
 
@@ -245,7 +245,12 @@ app.use('/api', (_req, res) => {
 // Global error handler hiding stack traces & internal details
 app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
   if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
-    res.status(413).json({ error: 'حجم البيانات المرسلة أكبر من الحد المسموح به.' });
+    const isBackupRoute = req.path.startsWith('/api/backup/');
+    res.status(413).json({
+      error: isBackupRoute
+        ? 'حجم ملف النسخة الاحتياطية يتجاوز الحد الأقصى المسموح به (10 ميجابايت).'
+        : 'حجم البيانات المرسلة أكبر من الحد المسموح به.',
+    });
     return;
   }
   console.error('Unhandled server error:', req.method, req.path, err instanceof Error ? err.message : 'unknown');

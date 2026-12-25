@@ -24,6 +24,7 @@ export const BACKUP_APPLICATION_NAME = 'Car Service Zone' as const;
 export const BACKUP_FORMAT_VERSION = '2.0' as const;
 export const BACKUP_SCHEMA_VERSION = '2026.1' as const;
 export const BACKUP_REPLACEMENT_CONFIRM_PHRASE = 'استبدال البيانات' as const;
+export const BACKUP_MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 export type BackupRecordCollectionKey =
   | 'customers'

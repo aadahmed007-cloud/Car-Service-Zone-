@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import {
   BACKUP_APPLICATION_NAME,
@@ -1231,4 +1232,59 @@ export function canonicalizeBackupForComparison(doc: BackupV2Document) {
     financialSummary: doc.metadata.financialSummary,
     data: canonicalData,
   };
+}
+
+function stableNormalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stableNormalizeValue);
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const normalized: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const prop = record[key];
+      if (prop !== undefined) {
+        normalized[key] = stableNormalizeValue(prop);
+      }
+    }
+    return normalized;
+  }
+  return value;
+}
+
+/**
+ * Computes a deterministic SHA-256 fingerprint of a workshop's full business state
+ * across workshop settings and all 17 replaced operational entities.
+ * Intentionally excludes volatile metadata (exportedAt, settings.updatedAt) and live
+ * audit log actions so generating an export or pre-restore safety backup never invalidates
+ * the state fingerprint, while ANY single field modification, addition, deletion, or
+ * financially offsetting pair of edits immediately changes the hash.
+ */
+export function computeWorkspaceBusinessStateChecksum(data: BackupDataPayload): string {
+  const { updatedAt: _settingsUpdatedAt, ...businessSettings } = data.settings;
+  const canonicalBusinessSnapshot = {
+    settings: stableNormalizeValue(businessSettings),
+    customers: sortById(data.customers).map(stableNormalizeValue),
+    vehicles: sortById(data.vehicles).map(stableNormalizeValue),
+    staffMembers: sortById(data.staffMembers).map(stableNormalizeValue),
+    suppliers: sortById(data.suppliers).map(stableNormalizeValue),
+    parts: sortById(data.parts).map(stableNormalizeValue),
+    purchaseOrders: sortById(data.purchaseOrders).map(stableNormalizeValue),
+    workOrders: sortById(data.workOrders).map(stableNormalizeValue),
+    invoices: sortById(data.invoices).map(stableNormalizeValue),
+    payments: sortById(data.payments).map(stableNormalizeValue),
+    expenses: sortById(data.expenses).map(stableNormalizeValue),
+    cashBoxes: sortById(data.cashBoxes).map(stableNormalizeValue),
+    cashBoxTransfers: sortById(data.cashBoxTransfers).map(stableNormalizeValue),
+    shiftClosures: sortById(data.shiftClosures).map(stableNormalizeValue),
+    supplierPayments: sortById(data.supplierPayments).map(stableNormalizeValue),
+    invoiceReturns: sortById(data.invoiceReturns).map(stableNormalizeValue),
+    serviceBookings: sortById(data.serviceBookings).map(stableNormalizeValue),
+    notifications: sortById(data.notifications).map(stableNormalizeValue),
+  };
+
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(canonicalBusinessSnapshot))
+    .digest('hex');
 }

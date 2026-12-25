@@ -227,7 +227,14 @@ interface WorkshopContextType {
     preRestoreToken?: string;
     confirmReplace?: boolean;
     confirmationPhrase?: string;
-  }) => Promise<{ ok: boolean; result?: BackupRestoreResult; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    result?: BackupRestoreResult;
+    error?: string;
+    code?: string;
+    requiresNewPreRestoreBackup?: boolean;
+    statusCode?: number;
+  }>;
   importDatabase: (jsonData: unknown) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -1558,7 +1565,14 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     preRestoreToken?: string;
     confirmReplace?: boolean;
     confirmationPhrase?: string;
-  }): Promise<{ ok: boolean; result?: BackupRestoreResult; error?: string }> => {
+  }): Promise<{
+    ok: boolean;
+    result?: BackupRestoreResult;
+    error?: string;
+    code?: string;
+    requiresNewPreRestoreBackup?: boolean;
+    statusCode?: number;
+  }> => {
     try {
       const res = await authFetch('/api/backup/import', {
         method: 'POST',
@@ -1566,11 +1580,18 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
+        const parsedBody = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
         const msg =
-          (body && typeof body.error === 'string' && body.error) ||
+          (parsedBody && typeof parsedBody.error === 'string' && parsedBody.error) ||
           (await parseApiError(res));
         showError(msg);
-        return { ok: false, error: msg };
+        return {
+          ok: false,
+          error: msg,
+          code: typeof parsedBody?.code === 'string' ? parsedBody.code : undefined,
+          requiresNewPreRestoreBackup: parsedBody?.requiresNewPreRestoreBackup === true,
+          statusCode: res.status,
+        };
       }
       await refreshData();
       return { ok: true, result: body as BackupRestoreResult };
