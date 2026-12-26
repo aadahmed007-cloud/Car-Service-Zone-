@@ -7,6 +7,14 @@ import {
   BACKUP_REPLACEMENT_CONFIRM_PHRASE,
   type BackupV2Document,
 } from '../../src/types/backup.ts';
+import type {
+  ExpenseCategory,
+  InvoiceStatus,
+  PaymentMethod,
+  StockStatus,
+  UserRole,
+  WorkOrderStatus,
+} from '../../src/types/index.ts';
 import {
   canonicalizeBackupForComparison,
   computeRecordCounts,
@@ -1375,7 +1383,7 @@ async function run(): Promise<void> {
       id: 'staff-e-1',
       name: 'فني اختبار',
       username: 'tech_e_1',
-      role: 'technician',
+      role: 'technician' satisfies UserRole,
       phone: '01011112222',
       isActive: true,
     });
@@ -1398,7 +1406,7 @@ async function run(): Promise<void> {
       salePrice: 180,
       supplierId: 'sup-e-1',
       supplierName: 'مورد اختبار',
-      status: 'in_stock',
+      status: 'in_stock' satisfies StockStatus,
     });
     await db.insert(schema.customers).values({
       workspaceId: eId,
@@ -1432,7 +1440,7 @@ async function run(): Promise<void> {
       currentMileage: 45000,
       technicianId: 'staff-e-1',
       technicianName: 'فني اختبار',
-      status: 'completed',
+      status: 'delivered' satisfies WorkOrderStatus,
       reportedIssues: 'فحص دوري',
       checkInDate: '2026-10-01',
       services: [],
@@ -1458,8 +1466,8 @@ async function run(): Promise<void> {
       totalAmount: 1000,
       paidAmount: 400,
       remainingAmount: 600,
-      status: 'partial',
-      paymentMethod: 'cash',
+      status: 'partial' satisfies InvoiceStatus,
+      paymentMethod: 'cash' satisfies PaymentMethod,
       cashBox: 'الخزينة الرئيسية',
       itemsSummary: [{ description: 'صيانة', amount: 1000 }],
     });
@@ -1532,7 +1540,7 @@ async function run(): Promise<void> {
       totalAmount: 250,
       paidAmount: 0,
       remainingAmount: 250,
-      status: 'unpaid',
+      status: 'unpaid' satisfies InvoiceStatus,
       itemsSummary: [{ description: 'ضبط زوايا', amount: 250 }],
     });
     await assertConflictRejectsAndPreserves('Scenario E-3 (New invoice)', snapE.preRestoreToken, async () => {
@@ -1547,7 +1555,7 @@ async function run(): Promise<void> {
       id: 'pay-e-new',
       invoiceId: 'inv-e-1',
       amount: 300,
-      paymentMethod: 'cash',
+      paymentMethod: 'cash' satisfies PaymentMethod,
       paymentDate: '2026-10-02',
       cashBox: 'الخزينة الرئيسية',
       receivedBy: 'أحمد المالك',
@@ -1562,7 +1570,7 @@ async function run(): Promise<void> {
     await db.insert(schema.expenses).values({
       workspaceId: eId,
       id: 'exp-e-new',
-      category: 'مستلزمات',
+      category: 'نثريات' satisfies ExpenseCategory,
       amount: 120,
       expenseDate: '2026-10-02',
       description: 'مصاريف تشغيل',
@@ -1593,7 +1601,7 @@ async function run(): Promise<void> {
       supplierId: 'sup-e-1',
       supplierName: 'مورد اختبار',
       amount: 450,
-      paymentMethod: 'cash',
+      paymentMethod: 'cash' satisfies PaymentMethod,
       cashBox: 'الخزينة الرئيسية',
       paymentDate: '2026-10-02',
       paidBy: 'أحمد المالك',
