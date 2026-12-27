@@ -82,7 +82,9 @@ import {
   cancelInvoiceInTx,
   computeInvoiceValuesWithExecutor,
   createExpenseInTx,
+  deleteCustomerInTx,
   deleteInvoiceInTx,
+  deleteVehicleInTx,
   deleteWorkOrderInTx,
   serializeInvoiceRow,
   syncWorkOrderInvoiceInTx,
@@ -528,25 +530,24 @@ apiRouter.delete('/customers/:id', requireRole('owner'), async (req: AuthRequest
   if (!id) return;
   const user = req.authUser!;
   try {
-    const deleted = await db
-      .delete(customers)
-      .where(and(eq(customers.workspaceId, user.workspaceId), eq(customers.id, id)))
-      .returning();
-    if (deleted.length === 0) {
-      res.status(404).json({ error: 'العميل غير موجود.' });
-      return;
-    }
+    const deleted = await db.transaction((tx) =>
+      deleteCustomerInTx(tx, user.workspaceId, id),
+    );
     await logSecurityEvent({
       workspaceId: user.workspaceId,
       userId: user.id,
       userName: user.displayName,
       action: 'حذف عميل',
-      details: `حذف العميل: ${deleted[0].name}`,
+      details: `حذف العميل: ${deleted.name}`,
       severity: 'info',
       ipAddress: getClientIp(req),
     });
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -636,16 +637,24 @@ apiRouter.delete('/vehicles/:id', requireRole('owner'), async (req: AuthRequest,
   if (!id) return;
   const user = req.authUser!;
   try {
-    const deleted = await db
-      .delete(vehicles)
-      .where(and(eq(vehicles.workspaceId, user.workspaceId), eq(vehicles.id, id)))
-      .returning();
-    if (deleted.length === 0) {
-      res.status(404).json({ error: 'المركبة غير موجودة.' });
-      return;
-    }
+    const deleted = await db.transaction((tx) =>
+      deleteVehicleInTx(tx, user.workspaceId, id),
+    );
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'حذف مركبة',
+      details: `حذف المركبة: ${deleted.make} ${deleted.model} (${deleted.plateNumber})`,
+      severity: 'info',
+      ipAddress: getClientIp(req),
+    });
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });

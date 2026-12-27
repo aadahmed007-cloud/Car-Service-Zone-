@@ -41,7 +41,8 @@ const safeDate = z
   .regex(/^[0-9T:\-.\s/Z+]+$/, 'تاريخ غير صالح');
 const money = z.number().finite().min(0).max(100_000_000);
 const optionalEmail = z
-  .union([z.string().trim().email().max(160), z.literal(''), z.undefined()])
+  .union([z.string().trim().email().max(160), z.literal('')])
+  .optional()
   .transform((v) => v || undefined);
 
 export const safeLogoUrlSchema = z

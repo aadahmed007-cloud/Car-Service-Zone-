@@ -3,11 +3,13 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   cashBoxes,
+  customers,
   expenses,
   invoiceReturns,
   invoices,
   parts,
   payments,
+  vehicles,
   workOrders,
   workshopSettings,
 } from '../db/schema.ts';
@@ -631,4 +633,137 @@ export async function cancelInvoiceInTx(
     reversalPayments,
     refundedTotal: totalToRefund,
   };
+}
+
+/**
+ * 5a. Prevents deleting a customer who has any linked work orders or invoices
+ * (directly or via any of their vehicles).
+ */
+export async function deleteCustomerInTx(
+  tx: DbTransaction,
+  workspaceId: number,
+  customerId: string,
+) {
+  const [cust] = await tx
+    .select()
+    .from(customers)
+    .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)))
+    .limit(1)
+    .for('update');
+
+  if (!cust) {
+    throw new WorkshopFinanceHttpError(404, 'العميل غير موجود.');
+  }
+
+  const [linkedWo] = await tx
+    .select({ id: workOrders.id })
+    .from(workOrders)
+    .where(and(eq(workOrders.workspaceId, workspaceId), eq(workOrders.customerId, customerId)))
+    .limit(1);
+  if (linkedWo) {
+    throw new WorkshopFinanceHttpError(
+      409,
+      'لا يمكن حذف العميل لأنه مرتبط بكروت صيانة أو فواتير مسجلة.',
+    );
+  }
+
+  const [linkedInv] = await tx
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.customerName, cust.name)))
+    .limit(1);
+  if (linkedInv) {
+    throw new WorkshopFinanceHttpError(
+      409,
+      'لا يمكن حذف العميل لأنه مرتبط بكروت صيانة أو فواتير مسجلة.',
+    );
+  }
+
+  const customerVehicles = await tx
+    .select({ id: vehicles.id, plateNumber: vehicles.plateNumber })
+    .from(vehicles)
+    .where(and(eq(vehicles.workspaceId, workspaceId), eq(vehicles.customerId, customerId)))
+    .for('update');
+
+  for (const veh of customerVehicles) {
+    const [vehWo] = await tx
+      .select({ id: workOrders.id })
+      .from(workOrders)
+      .where(and(eq(workOrders.workspaceId, workspaceId), eq(workOrders.vehicleId, veh.id)))
+      .limit(1);
+    if (vehWo) {
+      throw new WorkshopFinanceHttpError(
+        409,
+        'لا يمكن حذف العميل لوجود مركبة تابعة له مرتبطة بكروت صيانة أو فواتير مسجلة.',
+      );
+    }
+
+    const [vehInv] = await tx
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.plateNumber, veh.plateNumber)))
+      .limit(1);
+    if (vehInv) {
+      throw new WorkshopFinanceHttpError(
+        409,
+        'لا يمكن حذف العميل لوجود مركبة تابعة له مرتبطة بكروت صيانة أو فواتير مسجلة.',
+      );
+    }
+  }
+
+  await tx
+    .delete(customers)
+    .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)));
+
+  return cust;
+}
+
+/**
+ * 5b. Prevents deleting a vehicle that has any linked work orders or invoices.
+ */
+export async function deleteVehicleInTx(
+  tx: DbTransaction,
+  workspaceId: number,
+  vehicleId: string,
+) {
+  const [veh] = await tx
+    .select()
+    .from(vehicles)
+    .where(and(eq(vehicles.workspaceId, workspaceId), eq(vehicles.id, vehicleId)))
+    .limit(1)
+    .for('update');
+
+  if (!veh) {
+    throw new WorkshopFinanceHttpError(404, 'المركبة غير موجودة.');
+  }
+
+  const [linkedWo] = await tx
+    .select({ id: workOrders.id })
+    .from(workOrders)
+    .where(and(eq(workOrders.workspaceId, workspaceId), eq(workOrders.vehicleId, vehicleId)))
+    .limit(1);
+  if (linkedWo) {
+    throw new WorkshopFinanceHttpError(
+      409,
+      'لا يمكن حذف المركبة لأنها مرتبطة بكروت صيانة أو فواتير مسجلة.',
+    );
+  }
+
+  const [linkedInv] = await tx
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.plateNumber, veh.plateNumber)))
+    .limit(1);
+  if (linkedInv) {
+    throw new WorkshopFinanceHttpError(
+      409,
+      'لا يمكن حذف المركبة لأنها مرتبطة بكروت صيانة أو فواتير مسجلة.',
+    );
+  }
+
+  await tx
+    .delete(vehicles)
+    .where(and(eq(vehicles.workspaceId, workspaceId), eq(vehicles.id, vehicleId)));
+
+  return veh;
 }

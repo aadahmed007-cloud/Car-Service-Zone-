@@ -5,21 +5,26 @@ import { getTableColumns, is, SQL, Table } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   cashBoxes,
+  customers,
   expenses,
   invoiceReturns,
   invoices,
   parts,
   payments,
   purchaseOrders,
+  vehicles,
   workOrders,
   workshopSettings,
   workspaceCounters,
 } from '../../src/db/schema.ts';
 import { getNextWorkspaceSequenceNumber } from '../../src/db/queries.ts';
+import { customerCreateSchema, supplierCreateSchema } from '../../src/server/validation.ts';
 import {
   cancelInvoiceInTx,
   createExpenseInTx,
+  deleteCustomerInTx,
   deleteInvoiceInTx,
+  deleteVehicleInTx,
   deleteWorkOrderInTx,
   syncWorkOrderInvoiceInTx,
   WorkshopFinanceHttpError,
@@ -30,9 +35,11 @@ type Row = Record<string, unknown>;
 
 interface MemoryStore {
   cash_boxes: Row[];
+  customers: Row[];
   expenses: Row[];
   workshop_settings: Row[];
   parts: Row[];
+  vehicles: Row[];
   work_orders: Row[];
   invoices: Row[];
   payments: Row[];
@@ -43,9 +50,11 @@ interface MemoryStore {
 
 const TABLES: Array<{ name: keyof MemoryStore; schema: Table }> = [
   { name: 'cash_boxes', schema: cashBoxes },
+  { name: 'customers', schema: customers },
   { name: 'expenses', schema: expenses },
   { name: 'workshop_settings', schema: workshopSettings },
   { name: 'parts', schema: parts },
+  { name: 'vehicles', schema: vehicles },
   { name: 'work_orders', schema: workOrders },
   { name: 'invoices', schema: invoices },
   { name: 'payments', schema: payments },
@@ -248,6 +257,7 @@ function createBaseStore(): MemoryStore {
       { workspaceId: 1, id: 'cb-main', name: 'الخزينة الرئيسية', balance: 500 },
       { workspaceId: 1, id: 'cb-bank', name: 'حساب البنك', balance: 2000 },
     ],
+    customers: [],
     expenses: [],
     workshop_settings: [{ workspaceId: 1, vatPercentage: 14 }],
     parts: [
@@ -276,6 +286,7 @@ function createBaseStore(): MemoryStore {
         status: 'in_stock',
       },
     ],
+    vehicles: [],
     work_orders: [],
     invoices: [],
     payments: [],
@@ -649,6 +660,141 @@ async function runTests() {
     assert.match(migrationSql, /'work_order'\s+AS\s+"counter_key"/);
     assert.match(migrationSql, /'purchase_order'\s+AS\s+"counter_key"/);
     results.push('5. Sequential counter advances monotonically & migration 0003 verified');
+  }
+
+  // Test 6: Creating customer and supplier without email field succeeds cleanly
+  {
+    const custNoEmail = customerCreateSchema.safeParse({
+      name: 'عميل بدون بريد',
+      phone: '01012345678',
+    });
+    assert.equal(custNoEmail.success, true, 'Customer creation without email key must succeed');
+    if (custNoEmail.success) {
+      assert.equal(custNoEmail.data.email, undefined);
+    }
+
+    const custEmptyEmail = customerCreateSchema.safeParse({
+      name: 'عميل ببريد فارغ',
+      phone: '01012345679',
+      email: '',
+    });
+    assert.equal(custEmptyEmail.success, true);
+    if (custEmptyEmail.success) {
+      assert.equal(custEmptyEmail.data.email, undefined);
+    }
+
+    const supNoEmail = supplierCreateSchema.safeParse({
+      name: 'مورد بدون بريد',
+      phone: '01298765432',
+    });
+    assert.equal(supNoEmail.success, true, 'Supplier creation without email key must succeed');
+    if (supNoEmail.success) {
+      assert.equal(supNoEmail.data.email, undefined);
+    }
+
+    const supInvalidEmail = supplierCreateSchema.safeParse({
+      name: 'مورد ببريد خطأ',
+      phone: '01298765432',
+      email: 'not-an-email',
+    });
+    assert.equal(supInvalidEmail.success, false, 'Malformed email must still fail validation');
+    results.push('6. Customer & supplier creation without email accepted cleanly');
+  }
+
+  // Test 7: Prevent deleting customer or vehicle linked to work orders or invoices
+  {
+    const store = createBaseStore();
+    store.customers.push(
+      { workspaceId: 1, id: 'cust-wo', name: 'عميل بكارت صيانة', phone: '01000000001' },
+      { workspaceId: 1, id: 'cust-inv', name: 'عميل بفاتورة', phone: '01000000002' },
+      { workspaceId: 1, id: 'cust-free', name: 'عميل غير مرتبط', phone: '01000000003' },
+    );
+    store.vehicles.push(
+      {
+        workspaceId: 1,
+        id: 'veh-wo',
+        customerId: 'cust-wo',
+        customerName: 'عميل بكارت صيانة',
+        plateNumber: 'أ ب ج 111',
+        make: 'Toyota',
+        model: 'Corolla',
+        year: 2022,
+      },
+      {
+        workspaceId: 1,
+        id: 'veh-inv',
+        customerId: 'cust-inv',
+        customerName: 'عميل بفاتورة',
+        plateNumber: 'د هـ و 222',
+        make: 'Kia',
+        model: 'Cerato',
+        year: 2021,
+      },
+      {
+        workspaceId: 1,
+        id: 'veh-free',
+        customerId: 'cust-free',
+        customerName: 'عميل غير مرتبط',
+        plateNumber: 'س ش ص 333',
+        make: 'Hyundai',
+        model: 'Elantra',
+        year: 2020,
+      },
+    );
+    store.work_orders.push({
+      workspaceId: 1,
+      id: 'JC-LINKED-1',
+      customerId: 'cust-wo',
+      vehicleId: 'veh-wo',
+      customerName: 'عميل بكارت صيانة',
+      vehicleName: 'Toyota Corolla',
+      plateNumber: 'أ ب ج 111',
+      status: 'pending',
+    });
+    store.invoices.push({
+      workspaceId: 1,
+      id: 'INV-LINKED-1',
+      workOrderId: 'JC-OTHER',
+      customerName: 'عميل بفاتورة',
+      vehicleName: 'Kia Cerato',
+      plateNumber: 'د هـ و 222',
+      status: 'unpaid',
+    });
+
+    const tx = createInMemoryTx(store);
+
+    // Linked via work order
+    await assert.rejects(
+      () => deleteCustomerInTx(tx, 1, 'cust-wo'),
+      (err: unknown) => err instanceof WorkshopFinanceHttpError && err.statusCode === 409,
+    );
+    await assert.rejects(
+      () => deleteVehicleInTx(tx, 1, 'veh-wo'),
+      (err: unknown) => err instanceof WorkshopFinanceHttpError && err.statusCode === 409,
+    );
+
+    // Linked via invoice
+    await assert.rejects(
+      () => deleteCustomerInTx(tx, 1, 'cust-inv'),
+      (err: unknown) => err instanceof WorkshopFinanceHttpError && err.statusCode === 409,
+    );
+    await assert.rejects(
+      () => deleteVehicleInTx(tx, 1, 'veh-inv'),
+      (err: unknown) => err instanceof WorkshopFinanceHttpError && err.statusCode === 409,
+    );
+
+    assert.equal(store.customers.length, 3);
+    assert.equal(store.vehicles.length, 3);
+
+    // Unlinked vehicle & customer can be deleted cleanly
+    const deletedVeh = await deleteVehicleInTx(tx, 1, 'veh-free');
+    assert.equal(deletedVeh.id, 'veh-free');
+    const deletedCust = await deleteCustomerInTx(tx, 1, 'cust-free');
+    assert.equal(deletedCust.id, 'cust-free');
+    assert.equal(store.customers.length, 2);
+    assert.equal(store.vehicles.length, 2);
+
+    results.push('7. Deleting linked customer or vehicle blocked with 409; unlinked deletion allowed');
   }
 
   for (const r of results) {
