@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { Request, Response } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { userSessions, users } from '../db/schema.ts';
@@ -6,9 +7,66 @@ import type { AuthenticatedUser } from '../db/queries.ts';
 import type { AppUserRole } from './validation.ts';
 
 export const SESSION_TOKEN_PREFIX = 'csz_';
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+export const SESSION_COOKIE_NAME = 'csz_session';
+export const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const SCRYPT_KEYLEN = 64;
 const CLEANUP_INTERVAL_MS = 30 * 60 * 1000;
+
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const protoStr = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+  return req.secure || protoStr === 'https';
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const encoded = encodeURIComponent(rawToken);
+  if (isHttpsRequest(req)) {
+    res.append(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encoded}; Path=/api; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  } else {
+    res.append(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encoded}; Path=/api; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`,
+    );
+  }
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  if (isHttpsRequest(req)) {
+    res.append(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/api; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`,
+    );
+  } else {
+    res.append(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/api; Max-Age=0; HttpOnly; SameSite=Lax`,
+    );
+  }
+}
+
+export function parseSessionCookieFromRequest(req: Request): string | null {
+  const rawCookie = req.headers.cookie;
+  if (!rawCookie || typeof rawCookie !== 'string') return null;
+  for (const part of rawCookie.split(';')) {
+    const eqIndex = part.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const name = part.slice(0, eqIndex).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const rawVal = part.slice(eqIndex + 1).trim();
+    if (!rawVal) return null;
+    try {
+      const decoded = decodeURIComponent(rawVal);
+      return decoded.startsWith(SESSION_TOKEN_PREFIX) ? decoded : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 const sessionCleanupTimer = setInterval(() => {
   void db

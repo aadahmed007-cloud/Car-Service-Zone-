@@ -12,6 +12,7 @@ import type { AppUserRole } from '../server/validation.ts';
 import { getClientIp, logSecurityEvent } from '../server/security.ts';
 import {
   findAuthenticatedUserBySessionToken,
+  parseSessionCookieFromRequest,
   SESSION_TOKEN_PREFIX,
 } from '../server/passwordAuth.ts';
 
@@ -125,13 +126,19 @@ export const requireAuth = async (
   }
 
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+  const cookieToken = parseSessionCookieFromRequest(req) || '';
+  const token = bearerToken || cookieToken;
+
+  if (!token) {
     res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
     return;
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token || token.length > 8192) {
+  if (token.length > 8192) {
     await recordFailedAuth(ip);
     res.status(401).json({ error: 'بيانات تسجيل الدخول غير صالحة أو منتهية الصلاحية.' });
     return;

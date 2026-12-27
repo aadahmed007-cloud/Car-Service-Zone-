@@ -30,6 +30,10 @@ if (isProduction) {
   if (ownerSetupToken.length < 24) {
     console.error('[STARTUP WARNING] OWNER_SETUP_TOKEN is missing or shorter than 24 characters in production; POST /api/auth/setup will remain blocked (HTTP 403) until configured.');
   }
+  const hmacSecret = (process.env['BACKUP_TOKEN_SECRET'] ?? process.env['SESSION_SECRET'] ?? '').trim();
+  if (hmacSecret.length < 32) {
+    console.error('[STARTUP WARNING] BACKUP_TOKEN_SECRET / SESSION_SECRET is missing or shorter than 32 characters in production; pre-restore backup tokens require a stable configured secret.');
+  }
 }
 
 const app = express();
@@ -168,8 +172,8 @@ app.use(
       callback(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: false, // Auth uses explicit Bearer ID tokens, never cross-site cookies
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    credentials: true, // Strictly scoped to explicit allowedOrigins for HttpOnly session cookies
     maxAge: 600,
   }),
 );
@@ -258,12 +262,12 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
 });
 
 async function verifyRequiredSecurityTables(): Promise<void> {
-  const requiredTables = ['rate_limits', 'auth_lockouts', 'user_sessions'];
+  const requiredTables = ['rate_limits', 'auth_lockouts', 'user_sessions', 'workspace_counters'];
   const result = await db.execute(sql`
     SELECT table_name
     FROM information_schema.tables
     WHERE table_schema = 'public'
-      AND table_name IN ('rate_limits', 'auth_lockouts', 'user_sessions')
+      AND table_name IN ('rate_limits', 'auth_lockouts', 'user_sessions', 'workspace_counters')
   `);
   const existing = new Set(
     (result.rows as Array<{ table_name: string }>).map((row) => row.table_name),

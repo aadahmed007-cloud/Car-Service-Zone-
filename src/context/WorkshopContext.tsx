@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   UserRole,
@@ -27,6 +27,7 @@ import {
   ServiceBooking,
   SupplierPayment,
   InvoiceReturn,
+  PaginationMeta,
 } from '../types';
 import type {
   BackupPreviewResult,
@@ -36,7 +37,15 @@ import type {
   PreRestoreSnapshotResponse,
 } from '../types/backup';
 import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
-import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/authSession';
+import { isCookieSessionActive, setCookieSessionActive } from '../lib/authSession';
+import { getCairoDateString, getCairoFilenameTimestamp } from '../utils/dateTime';
+
+const DEFAULT_PAGINATION: PaginationMeta = {
+  page: 1,
+  limit: 50,
+  total: 0,
+  totalPages: 1,
+};
 
 const DEFAULT_SETTINGS: WorkshopSettings = {
   name: 'Car Service Zone',
@@ -94,6 +103,9 @@ interface WorkshopContextType {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   invoices: Invoice[];
+  invoicesPagination: PaginationMeta;
+  loadInvoicesPage: (page: number, options?: { status?: 'all' | 'paid' | 'pending' | 'cancelled'; q?: string }) => Promise<void>;
+  fetchInvoiceById: (id: string) => Promise<Invoice | null>;
   payments: Payment[];
   expenses: Expense[];
   cashBoxes: CashBox[];
@@ -104,7 +116,15 @@ interface WorkshopContextType {
   invoiceReturns: InvoiceReturn[];
   notifications: NotificationItem[];
   activityLogs: ActivityLog[];
+  activityLogsPagination: PaginationMeta;
+  loadActivityLogsPage: (page: number) => Promise<void>;
   securityAlertCount: number;
+  reportsInvoices: Invoice[];
+  reportsPayments: Payment[];
+  reportsExpenses: Expense[];
+  reportsInvoiceReturns: InvoiceReturn[];
+  ensureReportsData: () => Promise<void>;
+  isLoadingReportsData: boolean;
 
   // Work Order Actions
   addWorkOrder: (order: Omit<WorkOrder, 'id' | 'laborTotal' | 'partsTotal' | 'finalCost' | 'createdBy'> | any) => Promise<WorkOrder | null>;
@@ -115,7 +135,7 @@ interface WorkshopContextType {
   addPartToWorkOrder: (workOrderId: string, partId: string, qty: number) => void;
   removePartFromWorkOrder: (workOrderId: string, workOrderPartId: string) => void;
   convertWorkOrderToInvoice: (workOrderId: string, discount?: number) => Promise<Invoice | null>;
-  deleteWorkOrder: (id: string) => void;
+  deleteWorkOrder: (id: string) => Promise<boolean>;
 
   // Bookings & Quotes Actions
   addServiceBooking: (booking: {
@@ -163,7 +183,7 @@ interface WorkshopContextType {
   deleteSupplierPayment: (id: string) => Promise<boolean>;
 
   // Invoices & Payments
-  updateInvoiceDiscount: (invoiceId: string, discount: number) => void;
+  updateInvoiceDiscount: (invoiceId: string, discount: number) => Promise<boolean>;
   recordPayment: (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => Promise<boolean>;
   createInvoiceReturn: (
     invoiceId: string,
@@ -176,10 +196,11 @@ interface WorkshopContextType {
       refundCashBox?: string;
     },
   ) => Promise<{ invoice: Invoice; invoiceReturn: InvoiceReturn } | null>;
-  deleteInvoice: (id: string) => void;
+  cancelInvoice: (id: string, reason: string) => Promise<boolean>;
+  deleteInvoice: (id: string) => Promise<boolean>;
 
   // Expenses & Cash Boxes
-  addExpense: (expense: Omit<Expense, 'id' | 'paidBy'>) => void;
+  addExpense: (expense: Omit<Expense, 'id' | 'paidBy'>) => Promise<boolean>;
   deleteExpense: (id: string) => void;
   transferBetweenCashBoxes: (
     fromCashBox: string,
@@ -278,6 +299,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [invoicesPagination, setInvoicesPagination] = useState<PaginationMeta>(DEFAULT_PAGINATION);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [cashBoxes, setCashBoxes] = useState<CashBox[]>([]);
@@ -288,10 +310,27 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [invoiceReturns, setInvoiceReturns] = useState<InvoiceReturn[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
+  const [activityLogsPagination, setActivityLogsPagination] = useState<PaginationMeta>(DEFAULT_PAGINATION);
+  const [serverSecurityAlertCount, setServerSecurityAlertCount] = useState<number>(0);
+  const [reportsDataset, setReportsDataset] = useState<{
+    invoices: Invoice[];
+    payments: Payment[];
+    expenses: Expense[];
+    invoiceReturns: InvoiceReturn[];
+    loaded: boolean;
+  }>({
+    invoices: [],
+    payments: [],
+    expenses: [],
+    invoiceReturns: [],
+    loaded: false,
+  });
+  const [isLoadingReportsData, setIsLoadingReportsData] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [appAccounts, setAppAccounts] = useState<AppAccount[]>([]);
   const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
   const [setupProtected, setSetupProtected] = useState(false);
+  const initialProbeDoneRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -320,6 +359,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSuppliers([]);
     setPurchaseOrders([]);
     setInvoices([]);
+    setInvoicesPagination(DEFAULT_PAGINATION);
     setPayments([]);
     setExpenses([]);
     setCashBoxes([]);
@@ -330,7 +370,64 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setInvoiceReturns([]);
     setNotifications([]);
     setActivityLogs([]);
+    setActivityLogsPagination(DEFAULT_PAGINATION);
+    setServerSecurityAlertCount(0);
+    setReportsDataset({
+      invoices: [],
+      payments: [],
+      expenses: [],
+      invoiceReturns: [],
+      loaded: false,
+    });
     setUsers([]);
+  }, []);
+
+  const applyBootstrapPayload = useCallback((payload: any) => {
+    setAuthUser(payload.user);
+    const d = payload.data;
+    setSettings(d.settings || DEFAULT_SETTINGS);
+    setCustomers(d.customers || []);
+    setVehicles(d.vehicles || []);
+    setWorkOrders(d.workOrders || []);
+    setParts(d.parts || []);
+    setSuppliers(d.suppliers || []);
+    setPurchaseOrders(d.purchaseOrders || []);
+    const nextInvoices: Invoice[] = d.invoices || [];
+    setInvoices(nextInvoices);
+    setInvoicesPagination(
+      d.invoicesPagination || {
+        page: 1,
+        limit: 50,
+        total: nextInvoices.length,
+        totalPages: 1,
+      },
+    );
+    setPayments(d.payments || []);
+    setExpenses(d.expenses || []);
+    setCashBoxes(d.cashBoxes || []);
+    setCashBoxTransfers(d.cashBoxTransfers || []);
+    setShiftClosures(d.shiftClosures || []);
+    setServiceBookings(d.serviceBookings || []);
+    setSupplierPayments(d.supplierPayments || []);
+    setInvoiceReturns(d.invoiceReturns || []);
+    setNotifications(d.notifications || []);
+    setUsers(d.users || []);
+    const nextLogs: ActivityLog[] = d.activityLogs || [];
+    setActivityLogs(nextLogs);
+    setActivityLogsPagination(
+      d.activityLogsPagination || {
+        page: 1,
+        limit: 50,
+        total: nextLogs.length,
+        totalPages: 1,
+      },
+    );
+    setServerSecurityAlertCount(
+      typeof d.securityAlertCount === 'number'
+        ? d.securityAlertCount
+        : nextLogs.filter((l) => l.severity === 'warning' || l.severity === 'critical').length,
+    );
+    setReportsDataset((prev) => ({ ...prev, loaded: false }));
   }, []);
 
   const loadBootstrap = useCallback(async () => {
@@ -343,31 +440,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!payload || !payload.user || !payload.data) {
       throw new Error('استجابة غير صالحة من الخادم. يرجى المحاولة مرة أخرى.');
     }
-    setAuthUser(payload.user);
-    const d = payload.data;
-    setSettings(d.settings || DEFAULT_SETTINGS);
-    setCustomers(d.customers || []);
-    setVehicles(d.vehicles || []);
-    setWorkOrders(d.workOrders || []);
-    setParts(d.parts || []);
-    setSuppliers(d.suppliers || []);
-    setPurchaseOrders(d.purchaseOrders || []);
-    setInvoices(d.invoices || []);
-    setPayments(d.payments || []);
-    setExpenses(d.expenses || []);
-    setCashBoxes(d.cashBoxes || []);
-    setCashBoxTransfers(d.cashBoxTransfers || []);
-    setShiftClosures(d.shiftClosures || []);
-    setServiceBookings(d.serviceBookings || []);
-    setSupplierPayments(d.supplierPayments || []);
-    setInvoiceReturns(d.invoiceReturns || []);
-    setNotifications(d.notifications || []);
-    setUsers(d.users || []);
-    setActivityLogs(d.activityLogs || []);
-  }, []);
+    applyBootstrapPayload(payload);
+  }, [applyBootstrapPayload]);
 
   const refreshData = useCallback(async () => {
-    if (!getSessionToken() && !auth.currentUser) return;
+    if (!isCookieSessionActive() && !auth.currentUser) return;
     try {
       await loadBootstrap();
     } catch (err) {
@@ -377,7 +454,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const checkSetupStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/auth/setup-status');
+      const res = await fetch('/api/auth/setup-status', { credentials: 'include' });
       if (!res.ok) return;
       const body = await res.json();
       setNeedsOwnerSetup(Boolean(body?.needsSetup));
@@ -393,7 +470,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
           body: JSON.stringify({ username, password }),
         });
         const body = await res.json().catch(() => null);
@@ -403,14 +484,14 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             'اسم المستخدم أو كلمة المرور غير صحيحة.';
           return { ok: false, error: msg };
         }
-        if (!body?.token) {
+        if (!body?.user) {
           return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
         }
-        setSessionToken(body.token);
+        setCookieSessionActive(true);
         await loadBootstrap();
         return { ok: true };
       } catch {
-        clearSessionToken();
+        setCookieSessionActive(false);
         return { ok: false, error: 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
       }
     },
@@ -428,7 +509,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         const res = await fetch('/api/auth/setup', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
           body: JSON.stringify({
             username,
             password,
@@ -446,15 +531,15 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
           return { ok: false, error: msg };
         }
-        if (!body?.token) {
+        if (!body?.user) {
           return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
         }
         setNeedsOwnerSetup(false);
-        setSessionToken(body.token);
+        setCookieSessionActive(true);
         await loadBootstrap();
         return { ok: true };
       } catch {
-        clearSessionToken();
+        setCookieSessionActive(false);
         return { ok: false, error: 'تعذّر الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
       }
     },
@@ -471,7 +556,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         const res = await fetch('/api/auth/reset-owner', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
           body: JSON.stringify({
             username,
             newPassword,
@@ -485,15 +574,15 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             `تعذّر إعادة تعيين كلمة المرور حالياً (خطأ ${res.status}).`;
           return { ok: false, error: msg };
         }
-        if (!body?.token) {
+        if (!body?.user) {
           return { ok: false, error: 'لم يتم استلام جلسة دخول صالحة من الخادم.' };
         }
         setNeedsOwnerSetup(false);
-        setSessionToken(body.token);
+        setCookieSessionActive(true);
         await loadBootstrap();
         return { ok: true };
       } catch (err) {
-        clearSessionToken();
+        setCookieSessionActive(false);
         return {
           ok: false,
           error:
@@ -621,7 +710,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } catch {
           // ignore storage errors
         }
-        if (hadPendingRedirect && !result?.user && !auth.currentUser && !getSessionToken()) {
+        if (hadPendingRedirect && !result?.user && !auth.currentUser && !isCookieSessionActive()) {
           setAuthError('المتصفح الحالي يقيّد إكمال الدخول التلقائي. يرجى الضغط على (⋮) بالأعلى واختيار «فتح في Chrome» ثم المحاولة مجدداً.');
         }
       })
@@ -635,31 +724,77 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setAuthError('تعذّر إتمام تسجيل الدخول عبر إعادة التوجيه. جرّب فتح الرابط في متصفح Chrome مباشرة.');
       });
 
+    const probeSession = async () => {
+      setIsAuthLoading(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/bootstrap', {
+          credentials: 'include',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        if (!isMounted) return;
+        if (res.ok) {
+          const payload = await res.json();
+          if (payload?.user && payload?.data) {
+            setCookieSessionActive(true);
+            applyBootstrapPayload(payload);
+            initialProbeDoneRef.current = true;
+            setIsAuthLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Ignore network errors while falling back to Firebase auth state
+      }
+
+      if (!isMounted) return;
+      setCookieSessionActive(false);
+      initialProbeDoneRef.current = true;
+      try {
+        await auth.authStateReady();
+        if (!isMounted) return;
+        if (!auth.currentUser) {
+          clearWorkspaceState();
+          setIsAuthLoading(false);
+        }
+      } catch {
+        if (isMounted) {
+          clearWorkspaceState();
+          setIsAuthLoading(false);
+        }
+      }
+    };
+
+    void probeSession();
+
     const unsubscribe = onAuthStateChanged(
       auth,
       async (fbUser) => {
-        if (getSessionToken()) {
-          setIsAuthLoading(false);
+        if (!isMounted || isCookieSessionActive()) {
+          return;
+        }
+        if (!fbUser) {
+          if (initialProbeDoneRef.current) {
+            clearWorkspaceState();
+            setIsAuthLoading(false);
+          }
           return;
         }
         setIsAuthLoading(true);
         setAuthError(null);
-        if (!fbUser) {
-          clearWorkspaceState();
-          setIsAuthLoading(false);
-          return;
-        }
         try {
           await loadBootstrap();
         } catch (err) {
           setAuthError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات حسابك.');
           clearWorkspaceState();
         } finally {
-          setIsAuthLoading(false);
+          if (isMounted) {
+            setIsAuthLoading(false);
+          }
         }
       },
       () => {
-        if (getSessionToken()) return;
+        if (!isMounted || isCookieSessionActive()) return;
         setAuthError('تعذّر التحقق من حالة تسجيل الدخول. يرجى إعادة تحميل الصفحة.');
         clearWorkspaceState();
         setIsAuthLoading(false);
@@ -669,21 +804,19 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isMounted = false;
       unsubscribe();
     };
-  }, [checkSetupStatus, clearWorkspaceState, loadBootstrap]);
+  }, [applyBootstrapPayload, checkSetupStatus, clearWorkspaceState, loadBootstrap]);
 
   const signOutUser = async () => {
-    const token = getSessionToken();
-    if (token) {
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      } catch {
-        // Ignore network errors while clearing local session state
-      }
-      clearSessionToken();
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+    } catch {
+      // Ignore network errors while clearing local session state
     }
+    setCookieSessionActive(false);
     if (auth.currentUser) {
       try {
         await logOut();
@@ -716,6 +849,80 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     },
     [showError],
   );
+
+  const loadInvoicesPage = useCallback(
+    async (page: number, options?: { status?: 'all' | 'paid' | 'pending' | 'cancelled'; q?: string }) => {
+      const params = new URLSearchParams();
+      params.set('page', String(Math.max(1, page)));
+      params.set('limit', String(invoicesPagination.limit || 50));
+      if (options?.status && options.status !== 'all') {
+        params.set('status', options.status);
+      }
+      if (options?.q?.trim()) {
+        params.set('q', options.q.trim());
+      }
+      const res = await requestJson(`/api/invoices?${params.toString()}`);
+      if (res?.invoices && res?.pagination) {
+        setInvoices(res.invoices);
+        setInvoicesPagination(res.pagination);
+      }
+    },
+    [invoicesPagination.limit, requestJson],
+  );
+
+  const fetchInvoiceById = useCallback(
+    async (id: string): Promise<Invoice | null> => {
+      const existing = invoices.find((inv) => inv.id === id);
+      if (existing) return existing;
+      const res = await requestJson(`/api/invoices/${encodeURIComponent(id)}`);
+      if (res?.invoice) {
+        const fetched = res.invoice as Invoice;
+        setInvoices((prev) => (prev.some((inv) => inv.id === fetched.id) ? prev : [fetched, ...prev]));
+        return fetched;
+      }
+      return null;
+    },
+    [invoices, requestJson],
+  );
+
+  const loadActivityLogsPage = useCallback(
+    async (page: number) => {
+      const params = new URLSearchParams();
+      params.set('page', String(Math.max(1, page)));
+      params.set('limit', String(activityLogsPagination.limit || 50));
+      const res = await requestJson(`/api/activity-logs?${params.toString()}`);
+      if (res?.logs && res?.pagination) {
+        setActivityLogs(res.logs);
+        setActivityLogsPagination(res.pagination);
+        if (typeof res.securityAlertCount === 'number') {
+          setServerSecurityAlertCount(res.securityAlertCount);
+        }
+      }
+    },
+    [activityLogsPagination.limit, requestJson],
+  );
+
+  const ensureReportsData = useCallback(async () => {
+    if (reportsDataset.loaded || isLoadingReportsData) return;
+    if (invoicesPagination.total <= invoices.length && invoicesPagination.page === 1) {
+      return;
+    }
+    setIsLoadingReportsData(true);
+    try {
+      const res = await requestJson('/api/reports/data');
+      if (res?.invoices) {
+        setReportsDataset({
+          invoices: res.invoices || [],
+          payments: res.payments || [],
+          expenses: res.expenses || [],
+          invoiceReturns: res.invoiceReturns || [],
+          loaded: true,
+        });
+      }
+    } finally {
+      setIsLoadingReportsData(false);
+    }
+  }, [invoices.length, invoicesPagination.page, invoicesPagination.total, isLoadingReportsData, reportsDataset.loaded, requestJson]);
 
   // ---- Settings & Upload ----
   const updateSettings = (newSettings: Partial<WorkshopSettings>) => {
@@ -850,6 +1057,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       if (res?.workOrder) {
         setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
+        if (res.invoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+          setReportsDataset((prev) => ({ ...prev, loaded: false }));
+        }
         void refreshData();
       }
     })();
@@ -863,6 +1074,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       if (res?.workOrder) {
         setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
+        if (res.invoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+          setReportsDataset((prev) => ({ ...prev, loaded: false }));
+        }
+        void refreshData();
       }
     })();
   };
@@ -877,6 +1093,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
         if (res.part) {
           setParts((prev) => prev.map((p) => (p.id === partId ? res.part : p)));
+        }
+        if (res.invoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+          setReportsDataset((prev) => ({ ...prev, loaded: false }));
         }
         void refreshData();
       }
@@ -894,19 +1114,24 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (res.part) {
           setParts((prev) => prev.map((p) => (p.id === res.part.id ? res.part : p)));
         }
+        if (res.invoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+          setReportsDataset((prev) => ({ ...prev, loaded: false }));
+        }
+        void refreshData();
       }
     })();
   };
 
-  const deleteWorkOrder = (id: string) => {
-    void (async () => {
-      const res = await requestJson(`/api/work-orders/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (res?.ok) {
-        await refreshData();
-      }
-    })();
+  const deleteWorkOrder = async (id: string): Promise<boolean> => {
+    const res = await requestJson(`/api/work-orders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res?.ok) {
+      await refreshData();
+      return true;
+    }
+    return false;
   };
 
   // ---- Service Bookings & Price Quotes ----
@@ -1007,16 +1232,17 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return null;
   };
 
-  const updateInvoiceDiscount = (invoiceId: string, discount: number) => {
-    void (async () => {
-      const res = await requestJson(`/api/invoices/${encodeURIComponent(invoiceId)}/discount`, {
-        method: 'PATCH',
-        body: JSON.stringify({ discount: Number(discount) || 0 }),
-      });
-      if (res?.invoice) {
-        setInvoices((prev) => prev.map((inv) => (inv.id === invoiceId ? res.invoice : inv)));
-      }
-    })();
+  const updateInvoiceDiscount = async (invoiceId: string, discount: number): Promise<boolean> => {
+    const res = await requestJson(`/api/invoices/${encodeURIComponent(invoiceId)}/discount`, {
+      method: 'PATCH',
+      body: JSON.stringify({ discount: Number(discount) || 0 }),
+    });
+    if (res?.invoice) {
+      setInvoices((prev) => prev.map((inv) => (inv.id === invoiceId ? res.invoice : inv)));
+      setReportsDataset((prev) => ({ ...prev, loaded: false }));
+      return true;
+    }
+    return false;
   };
 
   const recordPayment = async (
@@ -1075,15 +1301,27 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return null;
   };
 
-  const deleteInvoice = (id: string) => {
-    void (async () => {
-      const res = await requestJson(`/api/invoices/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      if (res?.ok) {
-        await refreshData();
-      }
-    })();
+  const cancelInvoice = async (id: string, reason: string): Promise<boolean> => {
+    const res = await requestJson(`/api/invoices/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason.trim() }),
+    });
+    if (res?.invoice) {
+      await refreshData();
+      return true;
+    }
+    return false;
+  };
+
+  const deleteInvoice = async (id: string): Promise<boolean> => {
+    const res = await requestJson(`/api/invoices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res?.ok) {
+      await refreshData();
+      return true;
+    }
+    return false;
   };
 
   // ---- Customers & Vehicles ----
@@ -1335,22 +1573,22 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // ---- Expenses ----
-  const addExpense = (expData: Omit<Expense, 'id' | 'paidBy'>) => {
-    void (async () => {
-      const res = await requestJson('/api/expenses', {
-        method: 'POST',
-        body: JSON.stringify({
-          category: expData.category,
-          amount: Number(expData.amount),
-          expenseDate: expData.expenseDate,
-          description: expData.description,
-          cashBox: expData.cashBox,
-        }),
-      });
-      if (res?.expense) {
-        await refreshData();
-      }
-    })();
+  const addExpense = async (expData: Omit<Expense, 'id' | 'paidBy'>): Promise<boolean> => {
+    const res = await requestJson('/api/expenses', {
+      method: 'POST',
+      body: JSON.stringify({
+        category: expData.category,
+        amount: Number(expData.amount),
+        expenseDate: expData.expenseDate,
+        description: expData.description,
+        cashBox: expData.cashBox,
+      }),
+    });
+    if (res?.expense) {
+      await refreshData();
+      return true;
+    }
+    return false;
   };
 
   const deleteExpense = (id: string) => {
@@ -1495,7 +1733,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: msg };
       }
       const backup = (await res.json()) as BackupV2Document;
-      const dateStr = new Date().toISOString().substring(0, 10);
+      const dateStr = getCairoDateString();
       downloadJsonObject(backup, `csz_backup_v2_${dateStr}.json`);
       await refreshData();
       return { ok: true, backup, notes: backup.metadata?.notes || [] };
@@ -1548,7 +1786,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: msg };
       }
       const snapshot = (await res.json()) as PreRestoreSnapshotResponse;
-      const dateStr = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
+      const dateStr = getCairoFilenameTimestamp();
       downloadJsonObject(snapshot.backup, `csz_pre_restore_safety_${dateStr}.json`);
       await refreshData();
       return { ok: true, snapshot };
@@ -1609,9 +1847,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const currentRole: UserRole = authUser?.role || 'technician';
   const activeUserName = authUser?.displayName || '';
-  const securityAlertCount = activityLogs.filter(
-    (log) => log.severity === 'warning' || log.severity === 'critical',
-  ).length;
+  const securityAlertCount = serverSecurityAlertCount;
+  const reportsInvoices = reportsDataset.loaded ? reportsDataset.invoices : invoices;
+  const reportsPayments = reportsDataset.loaded ? reportsDataset.payments : payments;
+  const reportsExpenses = reportsDataset.loaded ? reportsDataset.expenses : expenses;
+  const reportsInvoiceReturns = reportsDataset.loaded ? reportsDataset.invoiceReturns : invoiceReturns;
 
   return (
     <WorkshopContext.Provider
@@ -1647,6 +1887,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         suppliers,
         purchaseOrders,
         invoices,
+        invoicesPagination,
+        loadInvoicesPage,
+        fetchInvoiceById,
         payments,
         expenses,
         cashBoxes,
@@ -1657,7 +1900,15 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         invoiceReturns,
         notifications,
         activityLogs,
+        activityLogsPagination,
+        loadActivityLogsPage,
         securityAlertCount,
+        reportsInvoices,
+        reportsPayments,
+        reportsExpenses,
+        reportsInvoiceReturns,
+        ensureReportsData,
+        isLoadingReportsData,
         users,
         addUser,
         updateUser,
@@ -1694,6 +1945,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateInvoiceDiscount,
         recordPayment,
         createInvoiceReturn,
+        cancelInvoice,
         deleteInvoice,
         addExpense,
         deleteExpense,

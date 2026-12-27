@@ -74,6 +74,7 @@ const getBrandInitials = (name: string): string => {
 const getInvoiceStatusLabel = (status: Invoice['status']): string => {
   if (status === 'paid') return 'مدفوعة بالكامل';
   if (status === 'partial') return 'مدفوعة جزئياً';
+  if (status === 'cancelled') return 'ملغاة';
   return 'غير مدفوعة';
 };
 

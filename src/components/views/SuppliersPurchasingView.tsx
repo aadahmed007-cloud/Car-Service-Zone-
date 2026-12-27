@@ -23,6 +23,7 @@ import { useWorkshop } from '../../context/WorkshopContext';
 import { PaymentMethod, Supplier } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
 import { buildSafeCsv } from '../../utils/urlSecurity';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface SuppliersPurchasingViewProps {
   onOpenNewSupplier: () => void;
@@ -80,7 +81,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [payCashBox, setPayCashBox] = useState('');
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().substring(0, 10));
+  const [payDate, setPayDate] = useState(() => getCairoDateString());
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
@@ -275,7 +276,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
     setPayAmount(defaultDebt > 0 ? String(defaultDebt) : '');
     setPayMethod('cash');
     setPayCashBox(defaultBox);
-    setPayDate(new Date().toISOString().substring(0, 10));
+    setPayDate(getCairoDateString());
     setPayNotes('');
     setPayError(null);
     setIsPaymentModalOpen(true);
@@ -426,7 +427,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
       r.credit,
       r.runningBalance,
     ]);
-    const dateTag = new Date().toISOString().substring(0, 10);
+    const dateTag = getCairoDateString();
     triggerCsvDownload(buildSafeCsv(headers, csvRows), `supplier-statement-${statementSupplier.id}-${dateTag}.csv`);
     showToast(`تم تصدير كشف حساب (${statementSupplier.name}) بنجاح.`);
   };

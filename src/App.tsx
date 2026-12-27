@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { Loader2, AlertCircle, X } from 'lucide-react';
 import { WorkshopProvider, useWorkshop } from './context/WorkshopContext';
 import { LoginScreen } from './components/auth/LoginScreen';
@@ -6,29 +6,75 @@ import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { FooterNav } from './components/layout/FooterNav';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import type { QuickActionPickerMode } from './components/modals/QuickActionPickerModal';
 
-// Views
-import { DashboardView } from './components/views/DashboardView';
-import { WorkOrdersView } from './components/views/WorkOrdersView';
-import { BookingsQuotesView } from './components/views/BookingsQuotesView';
-import { InventoryView } from './components/views/InventoryView';
-import { CustomersVehiclesView } from './components/views/CustomersVehiclesView';
-import { InvoicesPaymentsView } from './components/views/InvoicesPaymentsView';
-import { ExpensesCashBoxView } from './components/views/ExpensesCashBoxView';
-import { SuppliersPurchasingView } from './components/views/SuppliersPurchasingView';
-import { ReportsView } from './components/views/ReportsView';
-import { SettingsView } from './components/views/SettingsView';
+// Code-split Views
+const DashboardView = lazy(() =>
+  import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })),
+);
+const WorkOrdersView = lazy(() =>
+  import('./components/views/WorkOrdersView').then((m) => ({ default: m.WorkOrdersView })),
+);
+const BookingsQuotesView = lazy(() =>
+  import('./components/views/BookingsQuotesView').then((m) => ({ default: m.BookingsQuotesView })),
+);
+const InventoryView = lazy(() =>
+  import('./components/views/InventoryView').then((m) => ({ default: m.InventoryView })),
+);
+const CustomersVehiclesView = lazy(() =>
+  import('./components/views/CustomersVehiclesView').then((m) => ({ default: m.CustomersVehiclesView })),
+);
+const InvoicesPaymentsView = lazy(() =>
+  import('./components/views/InvoicesPaymentsView').then((m) => ({ default: m.InvoicesPaymentsView })),
+);
+const ExpensesCashBoxView = lazy(() =>
+  import('./components/views/ExpensesCashBoxView').then((m) => ({ default: m.ExpensesCashBoxView })),
+);
+const SuppliersPurchasingView = lazy(() =>
+  import('./components/views/SuppliersPurchasingView').then((m) => ({ default: m.SuppliersPurchasingView })),
+);
+const ReportsView = lazy(() =>
+  import('./components/views/ReportsView').then((m) => ({ default: m.ReportsView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
 
-// Modals
-import { NewWorkOrderModal } from './components/modals/NewWorkOrderModal';
-import { NewExpenseModal } from './components/modals/NewExpenseModal';
-import { NewPartModal } from './components/modals/NewPartModal';
-import { NewCustomerModal } from './components/modals/NewCustomerModal';
-import { NewVehicleModal } from './components/modals/NewVehicleModal';
-import { NewSupplierModal } from './components/modals/NewSupplierModal';
-import { NewPOModal } from './components/modals/NewPOModal';
-import { InvoiceModal } from './components/modals/InvoiceModal';
-import { QuickActionPickerModal, QuickActionPickerMode } from './components/modals/QuickActionPickerModal';
+// Code-split Modals
+const NewWorkOrderModal = lazy(() =>
+  import('./components/modals/NewWorkOrderModal').then((m) => ({ default: m.NewWorkOrderModal })),
+);
+const NewExpenseModal = lazy(() =>
+  import('./components/modals/NewExpenseModal').then((m) => ({ default: m.NewExpenseModal })),
+);
+const NewPartModal = lazy(() =>
+  import('./components/modals/NewPartModal').then((m) => ({ default: m.NewPartModal })),
+);
+const NewCustomerModal = lazy(() =>
+  import('./components/modals/NewCustomerModal').then((m) => ({ default: m.NewCustomerModal })),
+);
+const NewVehicleModal = lazy(() =>
+  import('./components/modals/NewVehicleModal').then((m) => ({ default: m.NewVehicleModal })),
+);
+const NewSupplierModal = lazy(() =>
+  import('./components/modals/NewSupplierModal').then((m) => ({ default: m.NewSupplierModal })),
+);
+const NewPOModal = lazy(() =>
+  import('./components/modals/NewPOModal').then((m) => ({ default: m.NewPOModal })),
+);
+const InvoiceModal = lazy(() =>
+  import('./components/modals/InvoiceModal').then((m) => ({ default: m.InvoiceModal })),
+);
+const QuickActionPickerModal = lazy(() =>
+  import('./components/modals/QuickActionPickerModal').then((m) => ({ default: m.QuickActionPickerModal })),
+);
+
+const ViewFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-24 text-slate-400 text-xs font-bold gap-2">
+    <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
+    <span>جاري تحميل الصفحة...</span>
+  </div>
+);
 
 export const AppContent: React.FC = () => {
   const { authUser, isAuthLoading, authError, currentRole, themeMode, toastError, clearToastError } = useWorkshop();
@@ -115,79 +161,81 @@ export const AppContent: React.FC = () => {
         {/* Main Workspace Dynamic Area */}
         <main className="flex-1 min-w-0">
           <ErrorBoundary resetKey={activeTab} scopeLabel="هذه الصفحة">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              setActiveTab={setActiveTab}
-              onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
-              onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
-              onOpenNewExpense={() => setIsNewExpenseOpen(true)}
-              onOpenNewPart={() => setIsNewPartOpen(true)}
-            />
-          )}
+            <Suspense fallback={<ViewFallback />}>
+              {activeTab === 'dashboard' && (
+                <DashboardView
+                  setActiveTab={setActiveTab}
+                  onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
+                  onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+                  onOpenNewExpense={() => setIsNewExpenseOpen(true)}
+                  onOpenNewPart={() => setIsNewPartOpen(true)}
+                />
+              )}
 
-          {activeTab === 'workorders' && (
-            <WorkOrdersView
-              selectedWorkOrderId={selectedWorkOrderId}
-              onSelectWorkOrder={setSelectedWorkOrderId}
-              onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
-              onOpenInvoiceModal={handleOpenInvoiceModalForWO}
-            />
-          )}
+              {activeTab === 'workorders' && (
+                <WorkOrdersView
+                  selectedWorkOrderId={selectedWorkOrderId}
+                  onSelectWorkOrder={setSelectedWorkOrderId}
+                  onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
+                  onOpenInvoiceModal={handleOpenInvoiceModalForWO}
+                />
+              )}
 
-          {activeTab === 'bookings' && (
-            <BookingsQuotesView
-              onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
-              openCreateSignal={bookingCreateSignal}
-              onConsumeCreateSignal={() => setBookingCreateSignal(0)}
-            />
-          )}
+              {activeTab === 'bookings' && (
+                <BookingsQuotesView
+                  onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+                  openCreateSignal={bookingCreateSignal}
+                  onConsumeCreateSignal={() => setBookingCreateSignal(0)}
+                />
+              )}
 
-          {activeTab === 'inventory' && (
-            <InventoryView
-              onOpenNewPart={() => setIsNewPartOpen(true)}
-              onOpenNewPO={() => setIsNewPOOpen(true)}
-            />
-          )}
+              {activeTab === 'inventory' && (
+                <InventoryView
+                  onOpenNewPart={() => setIsNewPartOpen(true)}
+                  onOpenNewPO={() => setIsNewPOOpen(true)}
+                />
+              )}
 
-          {activeTab === 'customers' && (
-            <CustomersVehiclesView
-              onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
-              onOpenNewVehicle={() => setIsNewVehicleOpen(true)}
-              onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
-              setActiveTab={setActiveTab}
-              selectedCustomerId={selectedCustomerId}
-              onSelectCustomer={setSelectedCustomerId}
-            />
-          )}
+              {activeTab === 'customers' && (
+                <CustomersVehiclesView
+                  onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
+                  onOpenNewVehicle={() => setIsNewVehicleOpen(true)}
+                  onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+                  setActiveTab={setActiveTab}
+                  selectedCustomerId={selectedCustomerId}
+                  onSelectCustomer={setSelectedCustomerId}
+                />
+              )}
 
-          {activeTab === 'invoices' && (
-            <InvoicesPaymentsView
-              onOpenInvoiceModal={handleOpenInvoiceModalForWO}
-              selectedInvoiceId={selectedInvoiceId}
-              onSelectInvoice={setSelectedInvoiceId}
-            />
-          )}
+              {activeTab === 'invoices' && (
+                <InvoicesPaymentsView
+                  onOpenInvoiceModal={handleOpenInvoiceModalForWO}
+                  selectedInvoiceId={selectedInvoiceId}
+                  onSelectInvoice={setSelectedInvoiceId}
+                />
+              )}
 
-          {activeTab === 'expenses' && (
-            <ExpensesCashBoxView
-              onOpenNewExpense={() => setIsNewExpenseOpen(true)}
-            />
-          )}
+              {activeTab === 'expenses' && (
+                <ExpensesCashBoxView
+                  onOpenNewExpense={() => setIsNewExpenseOpen(true)}
+                />
+              )}
 
-          {activeTab === 'suppliers' && (
-            <SuppliersPurchasingView
-              onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
-              onOpenNewPO={() => setIsNewPOOpen(true)}
-            />
-          )}
+              {activeTab === 'suppliers' && (
+                <SuppliersPurchasingView
+                  onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
+                  onOpenNewPO={() => setIsNewPOOpen(true)}
+                />
+              )}
 
-          {activeTab === 'reports' && (
-            <ReportsView />
-          )}
+              {activeTab === 'reports' && (
+                <ReportsView />
+              )}
 
-          {activeTab === 'settings' && currentRole === 'owner' && (
-            <SettingsView />
-          )}
+              {activeTab === 'settings' && currentRole === 'owner' && (
+                <SettingsView />
+              )}
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>
@@ -198,54 +246,74 @@ export const AppContent: React.FC = () => {
       </div>
 
       {/* Modals */}
-      <NewWorkOrderModal
-        isOpen={isNewWorkOrderOpen}
-        onClose={() => setIsNewWorkOrderOpen(false)}
-        onSuccess={(id) => handleOpenWorkOrder(id)}
-      />
+      <Suspense fallback={null}>
+        {isNewWorkOrderOpen && (
+          <NewWorkOrderModal
+            isOpen={isNewWorkOrderOpen}
+            onClose={() => setIsNewWorkOrderOpen(false)}
+            onSuccess={(id) => handleOpenWorkOrder(id)}
+          />
+        )}
 
-      <NewExpenseModal
-        isOpen={isNewExpenseOpen}
-        onClose={() => setIsNewExpenseOpen(false)}
-      />
+        {isNewExpenseOpen && (
+          <NewExpenseModal
+            isOpen={isNewExpenseOpen}
+            onClose={() => setIsNewExpenseOpen(false)}
+          />
+        )}
 
-      <NewPartModal
-        isOpen={isNewPartOpen}
-        onClose={() => setIsNewPartOpen(false)}
-      />
+        {isNewPartOpen && (
+          <NewPartModal
+            isOpen={isNewPartOpen}
+            onClose={() => setIsNewPartOpen(false)}
+          />
+        )}
 
-      <NewCustomerModal
-        isOpen={isNewCustomerOpen}
-        onClose={() => setIsNewCustomerOpen(false)}
-      />
+        {isNewCustomerOpen && (
+          <NewCustomerModal
+            isOpen={isNewCustomerOpen}
+            onClose={() => setIsNewCustomerOpen(false)}
+          />
+        )}
 
-      <NewVehicleModal
-        isOpen={isNewVehicleOpen}
-        onClose={() => setIsNewVehicleOpen(false)}
-      />
+        {isNewVehicleOpen && (
+          <NewVehicleModal
+            isOpen={isNewVehicleOpen}
+            onClose={() => setIsNewVehicleOpen(false)}
+          />
+        )}
 
-      <NewSupplierModal
-        isOpen={isNewSupplierOpen}
-        onClose={() => setIsNewSupplierOpen(false)}
-      />
+        {isNewSupplierOpen && (
+          <NewSupplierModal
+            isOpen={isNewSupplierOpen}
+            onClose={() => setIsNewSupplierOpen(false)}
+          />
+        )}
 
-      <NewPOModal
-        isOpen={isNewPOOpen}
-        onClose={() => setIsNewPOOpen(false)}
-      />
+        {isNewPOOpen && (
+          <NewPOModal
+            isOpen={isNewPOOpen}
+            onClose={() => setIsNewPOOpen(false)}
+          />
+        )}
 
-      <InvoiceModal
-        workOrderId={invoiceWorkOrderId}
-        isOpen={!!invoiceWorkOrderId}
-        onClose={() => setInvoiceWorkOrderId(null)}
-        onInvoiceCreated={() => setActiveTab('invoices')}
-      />
+        {invoiceWorkOrderId && (
+          <InvoiceModal
+            workOrderId={invoiceWorkOrderId}
+            isOpen={!!invoiceWorkOrderId}
+            onClose={() => setInvoiceWorkOrderId(null)}
+            onInvoiceCreated={() => setActiveTab('invoices')}
+          />
+        )}
 
-      <QuickActionPickerModal
-        mode={quickActionMode}
-        onClose={() => setQuickActionMode(null)}
-        onSelectWorkOrderForInvoice={handleOpenInvoiceModalForWO}
-      />
+        {quickActionMode && (
+          <QuickActionPickerModal
+            mode={quickActionMode}
+            onClose={() => setQuickActionMode(null)}
+            onSelectWorkOrderForInvoice={handleOpenInvoiceModalForWO}
+          />
+        )}
+      </Suspense>
 
       {/* Global Server Error Toast */}
       {toastError && (

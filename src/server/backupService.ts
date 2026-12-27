@@ -25,6 +25,7 @@ import {
   vehicles,
   workOrders,
   workshopSettings,
+  workspaceCounters,
   workspaces,
 } from '../db/schema.ts';
 import {
@@ -51,11 +52,12 @@ import {
   computeRecordCounts,
   computeWorkspaceBusinessStateChecksum,
 } from './backupValidation.ts';
+import { getCairoDateString, getCairoTimestampString } from '../utils/dateTime.ts';
 
 export type BackupDatabaseClient = NodePgDatabase<typeof schema>;
 
 const UPLOAD_ROOT = path.resolve(process.cwd(), 'storage', 'uploads');
-const EPHEMERAL_HMAC_KEY = crypto.randomBytes(32).toString('hex');
+const DEV_FALLBACK_HMAC_KEY = crypto.randomBytes(32).toString('hex');
 const PRE_RESTORE_TOKEN_TTL_MS = 30 * 60 * 1000;
 
 export const STATE_CHANGED_CONFLICT_MESSAGE =
@@ -107,11 +109,23 @@ function isPgConcurrencyError(err: unknown): boolean {
 }
 
 function getBackupHmacSecret(): string {
-  return (
+  const configured =
     process.env['BACKUP_TOKEN_SECRET']?.trim() ||
     process.env['SESSION_SECRET']?.trim() ||
-    EPHEMERAL_HMAC_KEY
-  );
+    '';
+
+  if (configured) {
+    return configured;
+  }
+
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new BackupHttpError(
+      503,
+      'لم يتم ضبط سر التوقيع الآمن (BACKUP_TOKEN_SECRET أو SESSION_SECRET) في بيئة الإنتاج. يرجى إضافته في إعدادات الخادم قبل إنشاء أو التحقق من رمز الاستعادة.',
+    );
+  }
+
+  return DEV_FALLBACK_HMAC_KEY;
 }
 
 function roundMoneyValue(value: number): number {
@@ -509,6 +523,9 @@ async function readAndMapWorkspaceBusinessPayload(
       status: inv.status as BackupDataPayload['invoices'][number]['status'],
       paymentMethod: (inv.paymentMethod ?? undefined) as BackupDataPayload['invoices'][number]['paymentMethod'],
       cashBox: inv.cashBox ?? undefined,
+      cancelledAt: inv.cancelledAt ?? undefined,
+      cancelledBy: inv.cancelledBy ?? undefined,
+      cancellationReason: inv.cancellationReason ?? undefined,
       createdAt: toIsoDate(createdAt, fallbackIso),
     })),
     payments: paymentRows.map(({ workspaceId: _w, createdAt, ...p }) => ({
@@ -1319,6 +1336,9 @@ export async function restoreWorkspaceBackup(
             description: item.description,
             amount: roundMoneyValue(item.amount),
           })),
+          cancelledAt: inv.cancelledAt ?? null,
+          cancelledBy: inv.cancelledBy ?? null,
+          cancellationReason: inv.cancellationReason ?? null,
           createdAt: parseTimestampOrNow(inv.createdAt, now),
         })),
       );
@@ -1511,6 +1531,44 @@ export async function restoreWorkspaceBackup(
       await tx.insert(activityLogs).values(historicalRows).onConflictDoNothing();
     }
 
+    // Advance sequential workspace counters to reflect restored IDs without ever repeating deleted numbers
+    const computeMaxSeq = (ids: string[], pattern: RegExp): number => {
+      let maxVal = ids.length;
+      for (const rawId of ids) {
+        const m = rawId.match(pattern);
+        if (m) {
+          const n = Number.parseInt(m[1], 10);
+          if (Number.isFinite(n) && n > 0 && n <= 1_000_000_000 && n > maxVal) {
+            maxVal = n;
+          }
+        }
+      }
+      return maxVal;
+    };
+
+    const counterSeeds: Array<['invoice' | 'work_order' | 'purchase_order', number]> = [
+      ['invoice', computeMaxSeq(data.invoices.map((x) => x.id), /(\d+)(?:-[0-9A-Za-z]{2})?$/)],
+      ['work_order', computeMaxSeq(data.workOrders.map((x) => x.id), /(\d+)(?:-[0-9A-Za-z]{2})?$/)],
+      ['purchase_order', computeMaxSeq(data.purchaseOrders.map((x) => x.id), /(\d+)$/)],
+    ];
+    for (const [counterKey, maxVal] of counterSeeds) {
+      await tx
+        .insert(workspaceCounters)
+        .values({
+          workspaceId: options.workspaceId,
+          counterKey,
+          lastValue: maxVal,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [workspaceCounters.workspaceId, workspaceCounters.counterKey],
+          set: {
+            lastValue: sql`GREATEST(${workspaceCounters.lastValue}, ${maxVal})`,
+            updatedAt: now,
+          },
+        });
+    }
+
     // Optional test hook to simulate a mid-transaction failure and verify full PostgreSQL rollback
     if (options.onBeforeCommitForTest) {
       await options.onBeforeCommitForTest(tx as unknown as BackupDatabaseClient);
@@ -1694,7 +1752,7 @@ export async function restoreWorkspaceBackup(
       details: `النتيجة: نجاح | الوضع: ${requestedMode === 'replace_existing' ? 'استبدال صريح' : 'ورشة فارغة'} | وقت الاستعادة: ${restoredAtIso} | الإصدار: ${analysis.backupVersion} | الأعداد: ${countSummaryText}`,
       severity: 'warning',
       ipAddress: options.ipAddress ?? null,
-      timestamp: restoredAtIso.replace('T', ' ').substring(0, 16),
+      timestamp: getCairoTimestampString(now),
       createdAt: now,
     });
 
@@ -1756,7 +1814,7 @@ export function normalizeRestoreRequestBody(rawBody: unknown): {
   };
 }
 
-export function sanitizeBackupDownloadFilename(dateStr = new Date().toISOString().substring(0, 10)): string {
+export function sanitizeBackupDownloadFilename(dateStr = getCairoDateString()): string {
   return `csz_backup_v2_${dateStr}.json`;
 }
 

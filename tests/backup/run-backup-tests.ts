@@ -69,6 +69,7 @@ function resolveIsolatedTestConnectionConfig():
 
 const REQUIRED_SCHEMA_TABLES = [
   'workspaces',
+  'workspace_counters',
   'users',
   'user_sessions',
   'staff_members',
@@ -272,6 +273,9 @@ async function ensureOrVerifyTestSchema(pool: pg.Pool): Promise<void> {
       payment_method TEXT,
       cash_box TEXT,
       items_summary JSONB NOT NULL,
+      cancelled_at TEXT,
+      cancelled_by TEXT,
+      cancellation_reason TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT NOW(),
       PRIMARY KEY (workspace_id, id)
     );

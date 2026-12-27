@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "car-service-zone",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "نظام إدارة ومحاسبة ورشة صيانة سيارات",
@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
+    "test:finance": "tsx tests/finance/run-integrity-tests.ts",
     "test:backup:unit": "tsx tests/backup/run-validation-unit-tests.ts",
     "test:backup": "tsx tests/backup/run-backup-tests.ts",
     "electron:start": "electron .",

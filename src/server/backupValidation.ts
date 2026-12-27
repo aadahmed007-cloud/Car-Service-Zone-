@@ -371,20 +371,25 @@ const backupInvoiceSchema = z.object({
   totalAmount: moneyNonNeg,
   paidAmount: moneyNonNeg,
   remainingAmount: moneyNonNeg,
-  status: z.enum(['unpaid', 'partial', 'paid']),
+  status: z.enum(['unpaid', 'partial', 'paid', 'cancelled']),
   paymentMethod: z
     .union([z.enum(PAYMENT_METHODS), z.null(), z.undefined()])
     .optional()
     .transform((v) => v ?? undefined),
   cashBox: optionalText(120),
   itemsSummary: z.array(backupInvoiceItemSummarySchema).max(500),
+  cancelledAt: optionalValidDateString,
+  cancelledBy: optionalText(120),
+  cancellationReason: optionalText(400),
   createdAt: optionalValidDateString,
 });
 
 const backupPaymentSchema = z.object({
   id: safeId,
   invoiceId: safeId,
-  amount: moneyPositive,
+  amount: finiteMoney.refine((v) => Math.abs(v) > 0, {
+    message: 'قيمة السند المالي لا يمكن أن تساوي صفراً',
+  }),
   paymentMethod: z.enum(PAYMENT_METHODS),
   paymentDate: validDateString,
   cashBox: nonEmptyText(120),

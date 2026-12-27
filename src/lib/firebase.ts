@@ -8,7 +8,6 @@ import {
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { getSessionToken } from './authSession';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -38,16 +37,13 @@ export const logOut = () => signOut(auth);
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
-  const customToken = getSessionToken();
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
 
-  if (customToken) {
-    headers.set('Authorization', `Bearer ${customToken}`);
-  } else {
-    await auth.authStateReady();
-    const user = auth.currentUser;
-    if (!user) {
-      throw new Error('AUTH_REQUIRED');
-    }
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (user) {
     const token = await user.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);
   }
@@ -55,5 +51,5 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { ...init, headers, credentials: 'include' });
 }

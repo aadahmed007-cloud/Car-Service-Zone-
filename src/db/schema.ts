@@ -1,8 +1,9 @@
 import {
   boolean,
-  doublePrecision,
+  index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   primaryKey,
   serial,
@@ -10,11 +11,27 @@ import {
   timestamp,
 } from 'drizzle-orm/pg-core';
 
+const money = (name: string) => numeric(name, { precision: 12, scale: 2, mode: 'number' });
+const taxRate = (name: string) => numeric(name, { precision: 5, scale: 2, mode: 'number' });
+
 export const workspaces = pgTable('workspaces', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const workspaceCounters = pgTable(
+  'workspace_counters',
+  {
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    counterKey: text('counter_key').notNull(), // 'work_order' | 'invoice'
+    lastValue: integer('last_value').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.workspaceId, table.counterKey] })],
+);
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -70,7 +87,7 @@ export const workshopSettings = pgTable('workshop_settings', {
   email: text('email').notNull().default(''),
   address: text('address').notNull().default(''),
   vatNumber: text('vat_number').notNull().default(''),
-  vatPercentage: doublePrecision('vat_percentage').notNull().default(14),
+  vatPercentage: taxRate('vat_percentage').notNull().default(14),
   currency: text('currency').notNull().default('ج.م'),
   invoicePrefix: text('invoice_prefix').notNull().default('INV-2026-'),
   workOrderPrefix: text('work_order_prefix').notNull().default('JC-2026-'),
@@ -128,8 +145,8 @@ export const parts = pgTable(
     category: text('category').notNull(),
     quantityInStock: integer('quantity_in_stock').notNull().default(0),
     reorderLevel: integer('reorder_level').notNull().default(0),
-    purchasePrice: doublePrecision('purchase_price').notNull().default(0),
-    salePrice: doublePrecision('sale_price').notNull().default(0),
+    purchasePrice: money('purchase_price').notNull().default(0),
+    salePrice: money('sale_price').notNull().default(0),
     supplierId: text('supplier_id'),
     supplierName: text('supplier_name'),
     status: text('status').notNull().default('in_stock'),
@@ -167,7 +184,7 @@ export const purchaseOrders = pgTable(
     items: jsonb('items').notNull().$type<
       Array<{ partId: string; partName: string; quantity: number; unitCost: number; totalCost: number }>
     >(),
-    totalAmount: doublePrecision('total_amount').notNull().default(0),
+    totalAmount: money('total_amount').notNull().default(0),
     receivedDate: text('received_date'),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
@@ -217,15 +234,18 @@ export const workOrders = pgTable(
         totalPrice: number;
       }>
     >(),
-    laborTotal: doublePrecision('labor_total').notNull().default(0),
-    partsTotal: doublePrecision('parts_total').notNull().default(0),
-    estimatedCost: doublePrecision('estimated_cost').notNull().default(0),
-    finalCost: doublePrecision('final_cost').notNull().default(0),
+    laborTotal: money('labor_total').notNull().default(0),
+    partsTotal: money('parts_total').notNull().default(0),
+    estimatedCost: money('estimated_cost').notNull().default(0),
+    finalCost: money('final_cost').notNull().default(0),
     invoiceId: text('invoice_id'),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.id] }),
+    index('work_orders_workspace_created_idx').on(table.workspaceId, table.createdAt),
+  ],
 );
 
 export const invoices = pgTable(
@@ -240,21 +260,27 @@ export const invoices = pgTable(
     vehicleName: text('vehicle_name').notNull(),
     plateNumber: text('plate_number').notNull(),
     issueDate: text('issue_date').notNull(),
-    subtotal: doublePrecision('subtotal').notNull().default(0),
-    discount: doublePrecision('discount').notNull().default(0),
-    taxAmount: doublePrecision('tax_amount').notNull().default(0),
-    totalAmount: doublePrecision('total_amount').notNull().default(0),
-    paidAmount: doublePrecision('paid_amount').notNull().default(0),
-    remainingAmount: doublePrecision('remaining_amount').notNull().default(0),
+    subtotal: money('subtotal').notNull().default(0),
+    discount: money('discount').notNull().default(0),
+    taxAmount: money('tax_amount').notNull().default(0),
+    totalAmount: money('total_amount').notNull().default(0),
+    paidAmount: money('paid_amount').notNull().default(0),
+    remainingAmount: money('remaining_amount').notNull().default(0),
     status: text('status').notNull().default('unpaid'),
     paymentMethod: text('payment_method'),
     cashBox: text('cash_box'),
     itemsSummary: jsonb('items_summary')
       .notNull()
       .$type<Array<{ description: string; amount: number }>>(),
+    cancelledAt: text('cancelled_at'),
+    cancelledBy: text('cancelled_by'),
+    cancellationReason: text('cancellation_reason'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.id] }),
+    index('invoices_workspace_created_idx').on(table.workspaceId, table.createdAt),
+  ],
 );
 
 export const payments = pgTable(
@@ -265,14 +291,17 @@ export const payments = pgTable(
       .notNull(),
     id: text('id').notNull(),
     invoiceId: text('invoice_id').notNull(),
-    amount: doublePrecision('amount').notNull(),
+    amount: money('amount').notNull(),
     paymentMethod: text('payment_method').notNull(),
     paymentDate: text('payment_date').notNull(),
     cashBox: text('cash_box').notNull(),
     receivedBy: text('received_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.id] }),
+    index('payments_workspace_created_idx').on(table.workspaceId, table.createdAt),
+  ],
 );
 
 export const expenses = pgTable(
@@ -283,14 +312,17 @@ export const expenses = pgTable(
       .notNull(),
     id: text('id').notNull(),
     category: text('category').notNull(),
-    amount: doublePrecision('amount').notNull(),
+    amount: money('amount').notNull(),
     expenseDate: text('expense_date').notNull(),
     description: text('description').notNull(),
     cashBox: text('cash_box').notNull(),
     paidBy: text('paid_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.id] }),
+    index('expenses_workspace_created_idx').on(table.workspaceId, table.createdAt),
+  ],
 );
 
 export const cashBoxes = pgTable(
@@ -301,7 +333,7 @@ export const cashBoxes = pgTable(
       .notNull(),
     id: text('id').notNull(),
     name: text('name').notNull(),
-    balance: doublePrecision('balance').notNull().default(0),
+    balance: money('balance').notNull().default(0),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.id] })],
 );
@@ -315,7 +347,7 @@ export const cashBoxTransfers = pgTable(
     id: text('id').notNull(),
     fromCashBox: text('from_cash_box').notNull(),
     toCashBox: text('to_cash_box').notNull(),
-    amount: doublePrecision('amount').notNull(),
+    amount: money('amount').notNull(),
     transferDate: text('transfer_date').notNull(),
     notes: text('notes'),
     createdBy: text('created_by').notNull(),
@@ -333,13 +365,13 @@ export const shiftClosures = pgTable(
     id: text('id').notNull(),
     cashBox: text('cash_box').notNull(),
     shiftDate: text('shift_date').notNull(),
-    expectedBalance: doublePrecision('expected_balance').notNull(),
-    countedBalance: doublePrecision('counted_balance').notNull(),
-    difference: doublePrecision('difference').notNull(),
-    cashCollected: doublePrecision('cash_collected').notNull().default(0),
-    cardCollected: doublePrecision('card_collected').notNull().default(0),
-    transferCollected: doublePrecision('transfer_collected').notNull().default(0),
-    expensesTotal: doublePrecision('expenses_total').notNull().default(0),
+    expectedBalance: money('expected_balance').notNull(),
+    countedBalance: money('counted_balance').notNull(),
+    difference: money('difference').notNull(),
+    cashCollected: money('cash_collected').notNull().default(0),
+    cardCollected: money('card_collected').notNull().default(0),
+    transferCollected: money('transfer_collected').notNull().default(0),
+    expensesTotal: money('expenses_total').notNull().default(0),
     notes: text('notes'),
     closedBy: text('closed_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -357,7 +389,7 @@ export const supplierPayments = pgTable(
     supplierId: text('supplier_id').notNull(),
     supplierName: text('supplier_name').notNull(),
     purchaseOrderId: text('purchase_order_id'),
-    amount: doublePrecision('amount').notNull(),
+    amount: money('amount').notNull(),
     paymentMethod: text('payment_method').notNull(),
     cashBox: text('cash_box').notNull(),
     paymentDate: text('payment_date').notNull(),
@@ -393,11 +425,11 @@ export const invoiceReturns = pgTable(
           totalAmount: number;
         }>
       >(),
-    serviceCreditAmount: doublePrecision('service_credit_amount').notNull().default(0),
-    subtotalCredit: doublePrecision('subtotal_credit').notNull(),
-    taxCredit: doublePrecision('tax_credit').notNull(),
-    totalCredit: doublePrecision('total_credit').notNull(),
-    refundAmount: doublePrecision('refund_amount').notNull().default(0),
+    serviceCreditAmount: money('service_credit_amount').notNull().default(0),
+    subtotalCredit: money('subtotal_credit').notNull(),
+    taxCredit: money('tax_credit').notNull(),
+    totalCredit: money('total_credit').notNull(),
+    refundAmount: money('refund_amount').notNull().default(0),
     refundCashBox: text('refund_cash_box'),
     createdBy: text('created_by').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -421,7 +453,7 @@ export const serviceBookings = pgTable(
     scheduledDate: text('scheduled_date').notNull(),
     scheduledTime: text('scheduled_time'),
     requestedServices: text('requested_services').notNull(),
-    estimatedCost: doublePrecision('estimated_cost').notNull().default(0),
+    estimatedCost: money('estimated_cost').notNull().default(0),
     notes: text('notes'),
     status: text('status').notNull().default('scheduled'),
     workOrderId: text('work_order_id'),
@@ -462,6 +494,7 @@ export const activityLogs = pgTable(
     timestamp: text('timestamp').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
+  (table) => [index('activity_logs_workspace_created_idx').on(table.workspaceId, table.createdAt)],
 );
 
 export const uploadedFiles = pgTable('uploaded_files', {
@@ -487,4 +520,3 @@ export const authLockouts = pgTable('auth_lockouts', {
   firstAttemptAt: timestamp('first_attempt_at', { withTimezone: true }).notNull(),
   lockedUntil: timestamp('locked_until', { withTimezone: true }),
 });
-

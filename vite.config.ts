@@ -14,6 +14,15 @@ export default defineConfig(() => {
     },
     build: {
       emptyOutDir: true, // 👈 يضمن مسح ملفات البناء القديمة واستبدالها بالتحديث الجديد
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-recharts': ['recharts'],
+            'vendor-firebase': ['firebase/app', 'firebase/auth'],
+            'vendor-icons': ['lucide-react'],
+          },
+        },
+      },
     },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',

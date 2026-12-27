@@ -21,12 +21,14 @@ export const SettingsView: React.FC = () => {
     authUser,
     settings, updateSettings, uploadLogo, clearAllDemoData,
     exportFullBackup, previewBackup, createPreRestoreBackup, restoreBackup,
-    customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices,
+    customers, vehicles, workOrders, parts, suppliers, purchaseOrders, invoices, invoicesPagination,
     payments, expenses, cashBoxes, cashBoxTransfers, shiftClosures, supplierPayments,
     invoiceReturns, serviceBookings, notifications,
-    users, addUser, updateUser, deleteUser, activityLogs, securityAlertCount,
+    users, addUser, updateUser, deleteUser, activityLogs, activityLogsPagination, loadActivityLogsPage, securityAlertCount,
     appAccounts, loadAppAccounts, createAppAccount, updateAppAccount, deleteAppAccount,
   } = useWorkshop();
+
+  const [isLoadingLogsPage, setIsLoadingLogsPage] = useState(false);
 
   const [form, setForm] = useState(settings);
 
@@ -1196,7 +1198,9 @@ export const SettingsView: React.FC = () => {
             <span aria-hidden="true">·</span>
             <span>الإشعارات: <strong className="text-slate-200 font-mono tabular-nums">{notifications.length}</strong></span>
             <span aria-hidden="true">·</span>
-            <span>سجلات النشاط: <strong className="text-slate-200 font-mono tabular-nums">{activityLogs.length}</strong></span>
+            <span>سجلات النشاط: <strong className="text-slate-200 font-mono tabular-nums">{activityLogsPagination.total}</strong></span>
+            <span aria-hidden="true">·</span>
+            <span>الفواتير: <strong className="text-slate-200 font-mono tabular-nums">{invoicesPagination.total}</strong></span>
             <span aria-hidden="true">·</span>
             <span>الشعار: <strong className="text-slate-200">{settings.logoUrl ? 'محفوظ بالبيانات الوصفية' : 'غير مضبوط'}</strong></span>
           </div>
@@ -1551,11 +1555,11 @@ export const SettingsView: React.FC = () => {
             </span>
           )}
         </div>
-        <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60 text-xs">
+        <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60 text-xs">
           {activityLogs.length === 0 ? (
             <p className="text-slate-500 py-4 text-center">لا توجد أحداث مسجلة بعد.</p>
           ) : (
-            activityLogs.slice(0, 25).map((log) => (
+            activityLogs.map((log) => (
               <div key={log.id} className="py-2.5 flex items-start justify-between gap-3">
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-2">
@@ -1582,6 +1586,39 @@ export const SettingsView: React.FC = () => {
             ))
           )}
         </div>
+        {activityLogsPagination.totalPages > 1 && (
+          <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-[11px]">
+            <button
+              type="button"
+              disabled={activityLogsPagination.page <= 1 || isLoadingLogsPage}
+              onClick={() => {
+                setIsLoadingLogsPage(true);
+                void loadActivityLogsPage(activityLogsPagination.page - 1).finally(() =>
+                  setIsLoadingLogsPage(false),
+                );
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-bold cursor-pointer"
+            >
+              السابق
+            </button>
+            <span className="text-slate-400 font-mono tabular-nums">
+              صفحة {activityLogsPagination.page} من {activityLogsPagination.totalPages} ({activityLogsPagination.total} سجل)
+            </span>
+            <button
+              type="button"
+              disabled={activityLogsPagination.page >= activityLogsPagination.totalPages || isLoadingLogsPage}
+              onClick={() => {
+                setIsLoadingLogsPage(true);
+                void loadActivityLogsPage(activityLogsPagination.page + 1).finally(() =>
+                  setIsLoadingLogsPage(false),
+                );
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-bold cursor-pointer"
+            >
+              التالي
+            </button>
+          </div>
+        )}
       </div>
 
       {/* System Clean Option */}

@@ -9,7 +9,7 @@ export type WorkOrderStatus =
   | 'delivered'
   | 'cancelled';
 
-export type InvoiceStatus = 'unpaid' | 'partial' | 'paid';
+export type InvoiceStatus = 'unpaid' | 'partial' | 'paid' | 'cancelled';
 
 export type PaymentMethod = 'cash' | 'card' | 'transfer';
 
@@ -189,6 +189,9 @@ export interface Invoice {
   paymentMethod?: PaymentMethod;
   cashBox?: string;
   itemsSummary: Array<{ description: string; amount: number }>;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancellationReason?: string;
 }
 
 export interface Payment {
@@ -335,4 +338,11 @@ export interface ActivityLog {
   severity?: 'info' | 'warning' | 'critical';
   ipAddress?: string | null;
   timestamp: string;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
 }

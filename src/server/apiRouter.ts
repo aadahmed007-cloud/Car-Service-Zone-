@@ -29,11 +29,16 @@ import {
   workshopSettings,
 } from '../db/schema.ts';
 import {
+  getInvoiceByIdForWorkspace,
+  getNextWorkspaceSequenceNumber,
+  getPaginatedActivityLogs,
+  getPaginatedInvoices,
   getWorkspaceBootstrap,
-  isWorkOrderFinanciallyLocked,
+  getWorkspaceReportsData,
   recalculateStockStatus,
   roundMoney,
 } from '../db/queries.ts';
+import { getCairoDateParts, getCairoDateString } from '../utils/dateTime.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.ts';
 import {
   adminUserCreateSchema,
@@ -44,6 +49,7 @@ import {
   customerCreateSchema,
   customerUpdateSchema,
   expenseCreateSchema,
+  invoiceCancelSchema,
   invoiceDiscountSchema,
   invoiceReturnCreateSchema,
   logoUploadSchema,
@@ -71,6 +77,16 @@ import {
   workOrderUpdateSchema,
 } from './validation.ts';
 import { getClientIp, logSecurityEvent, sanitizeHttpError } from './security.ts';
+import {
+  WorkshopFinanceHttpError,
+  cancelInvoiceInTx,
+  computeInvoiceValuesWithExecutor,
+  createExpenseInTx,
+  deleteInvoiceInTx,
+  deleteWorkOrderInTx,
+  serializeInvoiceRow,
+  syncWorkOrderInvoiceInTx,
+} from './workshopFinance.ts';
 import { PgRateLimitStore } from './pgRateLimitStore.ts';
 import {
   hashPassword,
@@ -116,18 +132,7 @@ async function computeInvoiceValues(
   subtotal: number,
   requestedDiscount: number,
 ) {
-  const [settingsRow] = await db
-    .select({ vatPercentage: workshopSettings.vatPercentage })
-    .from(workshopSettings)
-    .where(eq(workshopSettings.workspaceId, workspaceId))
-    .limit(1);
-  const vatRate = settingsRow ? Math.max(0, Math.min(100, settingsRow.vatPercentage)) : 14;
-  const safeSubtotal = roundMoney(Math.max(0, subtotal));
-  const safeDiscount = roundMoney(Math.max(0, Math.min(requestedDiscount, safeSubtotal)));
-  const taxable = roundMoney(safeSubtotal - safeDiscount);
-  const taxAmount = roundMoney(taxable * (vatRate / 100));
-  const totalAmount = roundMoney(taxable + taxAmount);
-  return { subtotal: safeSubtotal, discount: safeDiscount, taxAmount, totalAmount };
+  return computeInvoiceValuesWithExecutor(db, workspaceId, subtotal, requestedDiscount);
 }
 
 export const publicLogoRouter = Router();
@@ -196,25 +201,86 @@ apiRouter.get('/me', (req: AuthRequest, res) => {
 apiRouter.get('/bootstrap', async (req: AuthRequest, res) => {
   try {
     const user = req.authUser!;
-    const includeSecurityLogs = user.role === 'owner';
-    const data = await getWorkspaceBootstrap(user.workspaceId, includeSecurityLogs);
-    const scopedData = {
-      ...data,
-      invoices: user.role === 'technician' ? [] : data.invoices,
-      payments: user.role === 'technician' ? [] : data.payments,
-      expenses: user.role === 'owner' || user.role === 'accountant' ? data.expenses : [],
-      cashBoxes: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxes : [],
-      cashBoxTransfers: user.role === 'owner' || user.role === 'accountant' ? data.cashBoxTransfers : [],
-      shiftClosures: user.role === 'owner' || user.role === 'accountant' ? data.shiftClosures : [],
-      supplierPayments: user.role === 'owner' || user.role === 'accountant' ? data.supplierPayments : [],
-      invoiceReturns: user.role === 'technician' ? [] : data.invoiceReturns,
-      serviceBookings: data.serviceBookings.map((b) => ({
-        ...b,
-        estimatedCost: user.role === 'technician' ? 0 : b.estimatedCost,
-      })),
-      activityLogs: user.role === 'owner' ? data.activityLogs : [],
-    };
-    res.json({ user, data: scopedData });
+    const data = await getWorkspaceBootstrap(user.workspaceId, user.role);
+    res.json({ user, data });
+  } catch (err) {
+    res.status(500).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.get(
+  '/invoices',
+  requireRole('owner', 'accountant', 'receptionist'),
+  async (req: AuthRequest, res) => {
+    const user = req.authUser!;
+    try {
+      const pageRaw = Number(req.query.page ?? 1);
+      const limitRaw = Number(req.query.limit ?? 50);
+      const statusRaw = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const qRaw = typeof req.query.q === 'string' ? req.query.q.slice(0, 100) : '';
+      const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+      const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(100, Math.floor(limitRaw)) : 50;
+      const status =
+        statusRaw === 'paid' || statusRaw === 'pending' || statusRaw === 'cancelled'
+          ? statusRaw
+          : 'all';
+
+      const result = await getPaginatedInvoices(user.workspaceId, {
+        page,
+        limit,
+        status,
+        q: qRaw,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: sanitizeHttpError(err) });
+    }
+  },
+);
+
+apiRouter.get(
+  '/invoices/:id',
+  requireRole('owner', 'accountant', 'receptionist'),
+  async (req: AuthRequest, res) => {
+    const id = parseParamId(req.params.id, res);
+    if (!id) return;
+    const user = req.authUser!;
+    try {
+      const invoice = await getInvoiceByIdForWorkspace(user.workspaceId, id);
+      if (!invoice) {
+        res.status(404).json({ error: 'الفاتورة غير موجودة.' });
+        return;
+      }
+      res.json({ invoice });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeHttpError(err) });
+    }
+  },
+);
+
+apiRouter.get(
+  '/reports/data',
+  requireRole('owner', 'accountant', 'receptionist'),
+  async (req: AuthRequest, res) => {
+    const user = req.authUser!;
+    try {
+      const data = await getWorkspaceReportsData(user.workspaceId, user.role);
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: sanitizeHttpError(err) });
+    }
+  },
+);
+
+apiRouter.get('/activity-logs', requireRole('owner'), async (req: AuthRequest, res) => {
+  const user = req.authUser!;
+  try {
+    const pageRaw = Number(req.query.page ?? 1);
+    const limitRaw = Number(req.query.limit ?? 50);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(150, Math.floor(limitRaw)) : 50;
+    const result = await getPaginatedActivityLogs(user.workspaceId, { page, limit });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
@@ -343,7 +409,7 @@ apiRouter.post('/customers', requireRole('owner', 'receptionist', 'accountant'),
       email: input.email ?? null,
       address: input.address ?? null,
       notes: input.notes ?? null,
-      createdAt: new Date().toISOString().substring(0, 10),
+      createdAt: getCairoDateString(),
     };
     await db.insert(customers).values(newCust);
     await logSecurityEvent({
@@ -808,18 +874,15 @@ apiRouter.post('/purchase-orders', requireRole('owner', 'accountant'), async (re
         });
       }
 
-      const existingPos = await tx
-        .select({ id: purchaseOrders.id })
-        .from(purchaseOrders)
-        .where(eq(purchaseOrders.workspaceId, user.workspaceId));
-      const poId = `PO-${new Date().getFullYear()}-${String(existingPos.length + 13).padStart(3, '0')}`;
+      const poSeq = await getNextWorkspaceSequenceNumber(tx, user.workspaceId, 'purchase_order');
+      const poId = `PO-${getCairoDateParts().year}-${String(poSeq).padStart(3, '0')}`;
 
       const newPo = {
         workspaceId: user.workspaceId,
         id: poId,
         supplierId: sup.id,
         supplierName: sup.name,
-        orderDate: input.orderDate || new Date().toISOString().substring(0, 10),
+        orderDate: input.orderDate || getCairoDateString(),
         status: 'pending' as const,
         items: resolvedItems,
         totalAmount,
@@ -876,7 +939,7 @@ apiRouter.post('/purchase-orders/:id/receive', requireRole('owner', 'accountant'
 
       const [updated] = await tx
         .update(purchaseOrders)
-        .set({ status: 'received', receivedDate: new Date().toISOString().substring(0, 10) })
+        .set({ status: 'received', receivedDate: getCairoDateString() })
         .where(and(eq(purchaseOrders.workspaceId, user.workspaceId), eq(purchaseOrders.id, id)))
         .returning();
       return updated;
@@ -963,7 +1026,7 @@ apiRouter.post('/suppliers/payments', requireRole('owner', 'accountant'), async 
           amount,
           paymentMethod: input.paymentMethod,
           cashBox: cb.name,
-          paymentDate: input.paymentDate || new Date().toISOString().substring(0, 10),
+          paymentDate: input.paymentDate || getCairoDateString(),
           notes: input.notes || null,
           paidBy: user.displayName,
         })
@@ -1077,11 +1140,8 @@ apiRouter.post('/work-orders', requireRole('owner', 'receptionist', 'accountant'
         .limit(1);
       const prefix = settingsRow?.workOrderPrefix || 'JC-2026-';
 
-      const existingWos = await tx
-        .select({ id: workOrders.id })
-        .from(workOrders)
-        .where(eq(workOrders.workspaceId, user.workspaceId));
-      const newId = `${prefix}${String(existingWos.length + 90).padStart(3, '0')}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const woSeq = await getNextWorkspaceSequenceNumber(tx, user.workspaceId, 'work_order');
+      const newId = `${prefix}${String(woSeq).padStart(3, '0')}`;
 
       const services = input.services.map((s) => ({
         ...s,
@@ -1142,7 +1202,7 @@ apiRouter.post('/work-orders', requireRole('owner', 'receptionist', 'accountant'
         status: input.status,
         reportedIssues: input.reportedIssues,
         inspectionNotes: input.inspectionNotes ?? null,
-        checkInDate: input.checkInDate || new Date().toISOString().substring(0, 10),
+        checkInDate: input.checkInDate || getCairoDateString(),
         estimatedCompletionDate: input.estimatedCompletionDate ?? null,
         completionDate: null,
         services,
@@ -1304,7 +1364,7 @@ apiRouter.patch('/work-orders/:id/status', requireRole('owner', 'receptionist', 
 
       const completionDate =
         input.status === 'ready' || input.status === 'delivered'
-          ? new Date().toISOString().substring(0, 10)
+          ? getCairoDateString()
           : existing.completionDate;
 
       const [saved] = await tx
@@ -1371,14 +1431,6 @@ apiRouter.post('/work-orders/:id/services', requireRole('owner', 'receptionist',
         .for('update');
       if (!wo) return { kind: 'not_found' as const };
 
-      const linkedInvs = await tx
-        .select({ status: invoices.status })
-        .from(invoices)
-        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.workOrderId, id)));
-      if (linkedInvs.some((inv) => inv.status === 'paid')) {
-        return { kind: 'locked' as const };
-      }
-
       const newService = {
         ...input,
         id: `wos-${crypto.randomUUID().slice(0, 8)}`,
@@ -1398,6 +1450,8 @@ apiRouter.post('/work-orders/:id/services', requireRole('owner', 'receptionist',
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .returning();
 
+      const syncedInvoice = await syncWorkOrderInvoiceInTx(tx, user.workspaceId, saved);
+
       if (shouldWaitInvoice) {
         await tx.insert(notifications).values({
           workspaceId: user.workspaceId,
@@ -1409,20 +1463,29 @@ apiRouter.post('/work-orders/:id/services', requireRole('owner', 'receptionist',
           isRead: false,
         });
       }
-      return { kind: 'ok' as const, saved };
+      return { kind: 'ok' as const, saved, syncedInvoice };
     });
 
     if (outcome.kind === 'not_found') {
       res.status(404).json({ error: 'كارت الصيانة غير موجود.' });
       return;
     }
-    if (outcome.kind === 'locked') {
-      res.status(409).json({ error: 'لا يمكن إضافة خدمات جديدة لأن كارت الصيانة مقفل مالياً والفاتورة مسددة بالكامل.' });
+    const { workspaceId: _w, createdAt: _c, ...out } = outcome.saved;
+    res.json({
+      workOrder: {
+        ...out,
+        inspectionNotes: out.inspectionNotes ?? undefined,
+        estimatedCompletionDate: out.estimatedCompletionDate ?? undefined,
+        completionDate: out.completionDate ?? undefined,
+        invoiceId: out.invoiceId ?? undefined,
+      },
+      invoice: outcome.syncedInvoice ? serializeInvoiceRow(outcome.syncedInvoice) : undefined,
+    });
+  } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    const { workspaceId: _w, createdAt: _c, ...out } = outcome.saved;
-    res.json({ workOrder: out });
-  } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1442,14 +1505,6 @@ apiRouter.delete('/work-orders/:id/services/:serviceId', requireRole('owner', 'r
         .for('update');
       if (!wo) return { kind: 'not_found' as const };
 
-      const linkedInvs = await tx
-        .select({ status: invoices.status })
-        .from(invoices)
-        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.workOrderId, id)));
-      if (linkedInvs.some((inv) => inv.status === 'paid')) {
-        return { kind: 'locked' as const };
-      }
-
       const services = wo.services.filter((s) => s.id !== serviceId);
       const laborTotal = roundMoney(services.reduce((s, x) => s + x.cost, 0));
       const finalCost = roundMoney(laborTotal + wo.partsTotal);
@@ -1458,19 +1513,30 @@ apiRouter.delete('/work-orders/:id/services/:serviceId', requireRole('owner', 'r
         .set({ services, laborTotal, finalCost })
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .returning();
-      return { kind: 'ok' as const, saved };
+
+      const syncedInvoice = await syncWorkOrderInvoiceInTx(tx, user.workspaceId, saved);
+      return { kind: 'ok' as const, saved, syncedInvoice };
     });
     if (outcome.kind === 'not_found') {
       res.status(404).json({ error: 'كارت الصيانة غير موجود.' });
       return;
     }
-    if (outcome.kind === 'locked') {
-      res.status(409).json({ error: 'لا يمكن حذف الخدمات لأن كارت الصيانة مقفل مالياً.' });
+    const { workspaceId: _w, createdAt: _c, ...out } = outcome.saved;
+    res.json({
+      workOrder: {
+        ...out,
+        inspectionNotes: out.inspectionNotes ?? undefined,
+        estimatedCompletionDate: out.estimatedCompletionDate ?? undefined,
+        completionDate: out.completionDate ?? undefined,
+        invoiceId: out.invoiceId ?? undefined,
+      },
+      invoice: outcome.syncedInvoice ? serializeInvoiceRow(outcome.syncedInvoice) : undefined,
+    });
+  } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    const { workspaceId: _w, createdAt: _c, ...out } = outcome.saved;
-    res.json({ workOrder: out });
-  } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1482,10 +1548,6 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
   if (!input) return;
   const user = req.authUser!;
   try {
-    if (await isWorkOrderFinanciallyLocked(user.workspaceId, id)) {
-      res.status(409).json({ error: 'لا يمكن صرف قطع غيار جديدة لأن كارت الصيانة مقفل مالياً.' });
-      return;
-    }
     const result = await db.transaction(async (tx) => {
       const [wo] = await tx
         .select()
@@ -1493,7 +1555,7 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .limit(1)
         .for('update');
-      if (!wo) throw new Error('كارت الصيانة غير موجود.');
+      if (!wo) throw new WorkshopFinanceHttpError(404, 'كارت الصيانة غير موجود.');
 
       const [partRow] = await tx
         .select()
@@ -1501,9 +1563,12 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
         .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, input.partId)))
         .limit(1)
         .for('update');
-      if (!partRow) throw new Error('قطعة الغيار غير موجودة.');
+      if (!partRow) throw new WorkshopFinanceHttpError(404, 'قطعة الغيار غير موجودة.');
       if (partRow.quantityInStock < input.quantity) {
-        throw new Error(`الكمية المتاحة بالمخزون (${partRow.quantityInStock}) أقل من المطلوب (${input.quantity}).`);
+        throw new WorkshopFinanceHttpError(
+          400,
+          `الكمية المتاحة بالمخزون (${partRow.quantityInStock}) أقل من المطلوب (${input.quantity}).`,
+        );
       }
 
       const newQty = partRow.quantityInStock - input.quantity;
@@ -1542,6 +1607,8 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .returning();
 
+      const syncedInvoice = await syncWorkOrderInvoiceInTx(tx, user.workspaceId, updatedWo);
+
       if (shouldWaitInvoice) {
         await tx.insert(notifications).values({
           workspaceId: user.workspaceId,
@@ -1554,13 +1621,27 @@ apiRouter.post('/work-orders/:id/parts', requireRole('owner', 'receptionist', 'a
         });
       }
 
-      return { updatedWo, updatedPart };
+      return { updatedWo, updatedPart, syncedInvoice };
     });
 
     const { workspaceId: _w1, createdAt: _c1, ...woOut } = result.updatedWo;
     const { workspaceId: _w2, ...partOut } = result.updatedPart;
-    res.json({ workOrder: woOut, part: partOut });
+    res.json({
+      workOrder: {
+        ...woOut,
+        inspectionNotes: woOut.inspectionNotes ?? undefined,
+        estimatedCompletionDate: woOut.estimatedCompletionDate ?? undefined,
+        completionDate: woOut.completionDate ?? undefined,
+        invoiceId: woOut.invoiceId ?? undefined,
+      },
+      part: partOut,
+      invoice: result.syncedInvoice ? serializeInvoiceRow(result.syncedInvoice) : undefined,
+    });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1571,10 +1652,6 @@ apiRouter.delete('/work-orders/:id/parts/:wopId', requireRole('owner', 'receptio
   if (!id || !wopId) return;
   const user = req.authUser!;
   try {
-    if (await isWorkOrderFinanciallyLocked(user.workspaceId, id)) {
-      res.status(409).json({ error: 'لا يمكن إرجاع قطع الغيار لأن كارت الصيانة مقفل مالياً.' });
-      return;
-    }
     const result = await db.transaction(async (tx) => {
       const [wo] = await tx
         .select()
@@ -1582,10 +1659,10 @@ apiRouter.delete('/work-orders/:id/parts/:wopId', requireRole('owner', 'receptio
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .limit(1)
         .for('update');
-      if (!wo) throw new Error('كارت الصيانة غير موجود.');
+      if (!wo) throw new WorkshopFinanceHttpError(404, 'كارت الصيانة غير موجود.');
 
       const targetWop = wo.parts.find((p) => p.id === wopId);
-      if (!targetWop) throw new Error('الصنف غير موجود داخل كارت الصيانة.');
+      if (!targetWop) throw new WorkshopFinanceHttpError(404, 'الصنف غير موجود داخل كارت الصيانة.');
 
       const [partRow] = await tx
         .select()
@@ -1616,12 +1693,28 @@ apiRouter.delete('/work-orders/:id/parts/:wopId', requireRole('owner', 'receptio
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .returning();
 
-      return { updatedWo, updatedPart };
+      const syncedInvoice = await syncWorkOrderInvoiceInTx(tx, user.workspaceId, updatedWo);
+
+      return { updatedWo, updatedPart, syncedInvoice };
     });
 
     const { workspaceId: _w, createdAt: _c, ...woOut } = result.updatedWo;
-    res.json({ workOrder: woOut, part: result.updatedPart });
+    res.json({
+      workOrder: {
+        ...woOut,
+        inspectionNotes: woOut.inspectionNotes ?? undefined,
+        estimatedCompletionDate: woOut.estimatedCompletionDate ?? undefined,
+        completionDate: woOut.completionDate ?? undefined,
+        invoiceId: woOut.invoiceId ?? undefined,
+      },
+      part: result.updatedPart,
+      invoice: result.syncedInvoice ? serializeInvoiceRow(result.syncedInvoice) : undefined,
+    });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1631,40 +1724,15 @@ apiRouter.delete('/work-orders/:id', requireRole('owner'), async (req: AuthReque
   if (!id) return;
   const user = req.authUser!;
   try {
-    if (await isWorkOrderFinanciallyLocked(user.workspaceId, id)) {
-      res.status(409).json({ error: 'لا يمكن حذف كارت الصيانة لأنه مقفل مالياً.' });
-      return;
-    }
     await db.transaction(async (tx) => {
-      const [wo] = await tx
-        .select()
-        .from(workOrders)
-        .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
-        .limit(1)
-        .for('update');
-      if (!wo) throw new Error('كارت الصيانة غير موجود.');
-
-      for (const wop of wo.parts) {
-        const [partRow] = await tx
-          .select()
-          .from(parts)
-          .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, wop.partId)))
-          .limit(1)
-          .for('update');
-        if (!partRow) continue;
-        const newQty = partRow.quantityInStock + wop.quantity;
-        await tx
-          .update(parts)
-          .set({
-            quantityInStock: newQty,
-            status: recalculateStockStatus(newQty, partRow.reorderLevel),
-          })
-          .where(and(eq(parts.workspaceId, user.workspaceId), eq(parts.id, partRow.id)));
-      }
-      await tx.delete(workOrders).where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)));
+      await deleteWorkOrderInTx(tx, user.workspaceId, id);
     });
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1697,13 +1765,13 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
         .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, id)))
         .limit(1)
         .for('update');
-      if (!wo) throw new Error('كارت الصيانة غير موجود.');
+      if (!wo) throw new WorkshopFinanceHttpError(404, 'كارت الصيانة غير موجود.');
 
       // Recalculate subtotal strictly from DB workOrder services & parts
       const laborTotal = roundMoney(wo.services.reduce((s, x) => s + x.cost, 0));
       const partsTotal = roundMoney(wo.parts.reduce((s, x) => s + x.totalPrice, 0));
       const authoritativeSubtotal = roundMoney(laborTotal + partsTotal);
-      const calc = await computeInvoiceValues(user.workspaceId, authoritativeSubtotal, input.discount);
+      const calc = await computeInvoiceValuesWithExecutor(tx, user.workspaceId, authoritativeSubtotal, input.discount);
 
       const itemsSummary = [
         ...wo.services.map((s) => ({ description: s.serviceName, amount: roundMoney(s.cost) })),
@@ -1715,18 +1783,38 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
           .select()
           .from(invoices)
           .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, wo.invoiceId)))
-          .limit(1);
-        if (existing) {
+          .limit(1)
+          .for('update');
+        if (existing && existing.status !== 'cancelled') {
           if (existing.status === 'unpaid') {
+            const previousReturns = await tx
+              .select()
+              .from(invoiceReturns)
+              .where(and(eq(invoiceReturns.workspaceId, user.workspaceId), eq(invoiceReturns.invoiceId, existing.id)));
+            const returnedCredit = roundMoney(previousReturns.reduce((s, r) => s + r.subtotalCredit, 0));
+            const effectiveSubtotal = roundMoney(Math.max(0, authoritativeSubtotal - returnedCredit));
+            const updatedCalc = await computeInvoiceValuesWithExecutor(
+              tx,
+              user.workspaceId,
+              effectiveSubtotal,
+              input.discount,
+            );
+            const fullSummary = [
+              ...itemsSummary,
+              ...previousReturns.map((ret) => ({
+                description: `إشعار خصم ومرتجع (${ret.id}): ${ret.reason}`,
+                amount: -roundMoney(ret.subtotalCredit),
+              })),
+            ];
             const [updated] = await tx
               .update(invoices)
               .set({
-                subtotal: calc.subtotal,
-                discount: calc.discount,
-                taxAmount: calc.taxAmount,
-                totalAmount: calc.totalAmount,
-                remainingAmount: calc.totalAmount,
-                itemsSummary,
+                subtotal: updatedCalc.subtotal,
+                discount: updatedCalc.discount,
+                taxAmount: updatedCalc.taxAmount,
+                totalAmount: updatedCalc.totalAmount,
+                remainingAmount: updatedCalc.totalAmount,
+                itemsSummary: fullSummary,
                 vehicleName: `${wo.vehicleName} - ${wo.plateNumber}`,
                 plateNumber: wo.plateNumber,
                 customerName: wo.customerName,
@@ -1745,11 +1833,8 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
         .where(eq(workshopSettings.workspaceId, user.workspaceId))
         .limit(1);
       const prefix = settingsRow?.invoicePrefix || 'INV-2026-';
-      const existingInvs = await tx
-        .select({ id: invoices.id })
-        .from(invoices)
-        .where(eq(invoices.workspaceId, user.workspaceId));
-      const invId = `${prefix}${String(existingInvs.length + 43).padStart(3, '0')}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const invSeq = await getNextWorkspaceSequenceNumber(tx, user.workspaceId, 'invoice');
+      const invId = `${prefix}${String(invSeq).padStart(3, '0')}`;
 
       const [newInv] = await tx
         .insert(invoices)
@@ -1760,7 +1845,7 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
           customerName: wo.customerName,
           vehicleName: `${wo.vehicleName} - ${wo.plateNumber}`,
           plateNumber: wo.plateNumber,
-          issueDate: new Date().toISOString().substring(0, 10),
+          issueDate: getCairoDateString(),
           subtotal: calc.subtotal,
           discount: calc.discount,
           taxAmount: calc.taxAmount,
@@ -1780,9 +1865,12 @@ apiRouter.post('/work-orders/:id/convert-to-invoice', requireRole('owner', 'acco
       return newInv;
     });
 
-    const { workspaceId: _w, createdAt: _c, ...out } = result;
-    res.status(201).json({ invoice: { ...out, paymentMethod: out.paymentMethod ?? undefined, cashBox: out.cashBox ?? undefined } });
+    res.status(201).json({ invoice: serializeInvoiceRow(result) });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1804,14 +1892,24 @@ apiRouter.patch('/invoices/:id/discount', requireRole('owner', 'accountant'), as
       if (!existing) {
         return { kind: 'not_found' as const };
       }
+      if (existing.status === 'cancelled') {
+        return { kind: 'cancelled' as const };
+      }
       if (existing.status === 'paid') {
         return { kind: 'locked' as const };
       }
 
-      const calc = await computeInvoiceValues(user.workspaceId, existing.subtotal, input.discount);
+      const calc = await computeInvoiceValuesWithExecutor(tx, user.workspaceId, existing.subtotal, input.discount);
+      if (calc.totalAmount + 0.005 < roundMoney(existing.paidAmount)) {
+        return { kind: 'below_paid' as const, total: calc.totalAmount, paid: roundMoney(existing.paidAmount) };
+      }
       const remainingAmount = roundMoney(Math.max(0, calc.totalAmount - existing.paidAmount));
       const status =
-        remainingAmount === 0 && existing.paidAmount > 0 ? 'paid' : existing.paidAmount > 0 ? 'partial' : 'unpaid';
+        remainingAmount <= 0.01 && existing.paidAmount > 0.005
+          ? 'paid'
+          : existing.paidAmount > 0.005
+            ? 'partial'
+            : 'unpaid';
 
       const [updated] = await tx
         .update(invoices)
@@ -1819,7 +1917,7 @@ apiRouter.patch('/invoices/:id/discount', requireRole('owner', 'accountant'), as
           discount: calc.discount,
           taxAmount: calc.taxAmount,
           totalAmount: calc.totalAmount,
-          remainingAmount,
+          remainingAmount: status === 'paid' ? 0 : remainingAmount,
           status,
         })
         .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
@@ -1832,13 +1930,22 @@ apiRouter.patch('/invoices/:id/discount', requireRole('owner', 'accountant'), as
       res.status(404).json({ error: 'الفاتورة غير موجودة.' });
       return;
     }
+    if (outcome.kind === 'cancelled') {
+      res.status(409).json({ error: 'لا يمكن تعديل خصم فاتورة ملغاة.' });
+      return;
+    }
     if (outcome.kind === 'locked') {
       res.status(409).json({ error: 'لا يمكن تعديل خصم فاتورة مسددة بالكامل.' });
       return;
     }
+    if (outcome.kind === 'below_paid') {
+      res.status(409).json({
+        error: `لا يمكن تطبيق هذا الخصم لأن الإجمالي الجديد (${outcome.total}) أقل من المبلغ المدفوع (${outcome.paid}).`,
+      });
+      return;
+    }
 
-    const { workspaceId: _w, createdAt: _c, ...out } = outcome.updated;
-    res.json({ invoice: out });
+    res.json({ invoice: serializeInvoiceRow(outcome.updated) });
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
@@ -1858,12 +1965,13 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
         .limit(1)
         .for('update');
-      if (!inv) throw new Error('الفاتورة غير موجودة.');
-      if (inv.status === 'paid') throw new Error('الفاتورة مسددة بالكامل مسبقاً.');
+      if (!inv) throw new WorkshopFinanceHttpError(404, 'الفاتورة غير موجودة.');
+      if (inv.status === 'cancelled') throw new WorkshopFinanceHttpError(409, 'لا يمكن تحصيل دفعات على فاتورة ملغاة.');
+      if (inv.status === 'paid') throw new WorkshopFinanceHttpError(409, 'الفاتورة مسددة بالكامل مسبقاً.');
 
       const safeAmount = roundMoney(input.amount);
       if (safeAmount > roundMoney(inv.remainingAmount) + 0.01) {
-        throw new Error(`المبلغ المدفوع يتجاوز المبلغ المتبقي (${inv.remainingAmount}).`);
+        throw new WorkshopFinanceHttpError(400, `المبلغ المدفوع يتجاوز المبلغ المتبقي (${inv.remainingAmount}).`);
       }
 
       const newPaid = roundMoney(inv.paidAmount + safeAmount);
@@ -1891,7 +1999,7 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
           invoiceId: inv.id,
           amount: safeAmount,
           paymentMethod: input.paymentMethod,
-          paymentDate: new Date().toISOString().substring(0, 10),
+          paymentDate: getCairoDateString(),
           cashBox: input.cashBoxName,
           receivedBy: user.displayName,
         })
@@ -1904,7 +2012,7 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
         .limit(1)
         .for('update');
       if (!cb) {
-        throw new Error('الخزينة المحددة غير موجودة.');
+        throw new WorkshopFinanceHttpError(400, 'الخزينة المحددة غير موجودة.');
       }
       await tx
         .update(cashBoxes)
@@ -1923,10 +2031,48 @@ apiRouter.post('/invoices/:id/payments', requireRole('owner', 'accountant', 'rec
       ipAddress: getClientIp(req),
     });
 
-    const { workspaceId: _w, createdAt: _c, ...out } = result.updatedInv;
     const { workspaceId: _pw, createdAt: _pc, ...paymentOut } = result.insertedPayment;
-    res.json({ invoice: out, payment: paymentOut });
+    res.json({ invoice: serializeInvoiceRow(result.updatedInv), payment: paymentOut });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({ error: sanitizeHttpError(err) });
+  }
+});
+
+apiRouter.post('/invoices/:id/cancel', requireRole('owner', 'accountant'), async (req: AuthRequest, res) => {
+  const id = parseParamId(req.params.id, res);
+  if (!id) return;
+  const input = parseBody(invoiceCancelSchema, req.body, res);
+  if (!input) return;
+  const user = req.authUser!;
+  try {
+    const result = await db.transaction(async (tx) => {
+      return cancelInvoiceInTx(tx, user.workspaceId, id, user.displayName, input.reason);
+    });
+
+    await logSecurityEvent({
+      workspaceId: user.workspaceId,
+      userId: user.id,
+      userName: user.displayName,
+      action: 'إلغاء فاتورة',
+      details: `إلغاء الفاتورة ${id}${result.refundedTotal > 0 ? ` مع قيد عكسي ورد مبلغ ${result.refundedTotal}` : ''} - السبب: ${input.reason}`,
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({
+      invoice: serializeInvoiceRow(result.updatedInv),
+      reversalPayments: result.reversalPayments.map(({ workspaceId: _w, createdAt: _c, ...p }) => p),
+      refundedTotal: result.refundedTotal,
+    });
+  } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -1937,70 +2083,14 @@ apiRouter.delete('/invoices/:id', requireRole('owner'), async (req: AuthRequest,
   const user = req.authUser!;
   try {
     await db.transaction(async (tx) => {
-      const [inv] = await tx
-        .select()
-        .from(invoices)
-        .where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)))
-        .limit(1)
-        .for('update');
-      if (!inv) throw new Error('الفاتورة غير موجودة.');
-
-      const invPayments = await tx
-        .select()
-        .from(payments)
-        .where(and(eq(payments.workspaceId, user.workspaceId), eq(payments.invoiceId, id)));
-
-      if (invPayments.length > 0) {
-        const refundByBox = new Map<string, number>();
-        for (const p of invPayments) {
-          if (p.cashBox && p.amount > 0) {
-            refundByBox.set(p.cashBox, roundMoney((refundByBox.get(p.cashBox) || 0) + p.amount));
-          }
-        }
-        for (const [boxName, refundTotal] of refundByBox.entries()) {
-          const [cb] = await tx
-            .select()
-            .from(cashBoxes)
-            .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, boxName)))
-            .limit(1)
-            .for('update');
-          if (cb) {
-            await tx
-              .update(cashBoxes)
-              .set({ balance: roundMoney(Math.max(0, cb.balance - refundTotal)) })
-              .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
-          }
-        }
-        await tx
-          .delete(payments)
-          .where(and(eq(payments.workspaceId, user.workspaceId), eq(payments.invoiceId, id)));
-      } else if (inv.paidAmount > 0 && inv.cashBox) {
-        const [cb] = await tx
-          .select()
-          .from(cashBoxes)
-          .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, inv.cashBox)))
-          .limit(1)
-          .for('update');
-        if (cb) {
-          await tx
-            .update(cashBoxes)
-            .set({ balance: roundMoney(Math.max(0, cb.balance - inv.paidAmount)) })
-            .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
-        }
-      }
-      if (inv.workOrderId) {
-        await tx
-          .update(workOrders)
-          .set({ invoiceId: null })
-          .where(and(eq(workOrders.workspaceId, user.workspaceId), eq(workOrders.id, inv.workOrderId)));
-      }
-      await tx
-        .delete(invoiceReturns)
-        .where(and(eq(invoiceReturns.workspaceId, user.workspaceId), eq(invoiceReturns.invoiceId, id)));
-      await tx.delete(invoices).where(and(eq(invoices.workspaceId, user.workspaceId), eq(invoices.id, id)));
+      await deleteInvoiceInTx(tx, user.workspaceId, id);
     });
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -2021,7 +2111,10 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
         .limit(1)
         .for('update');
       if (!inv) {
-        throw new Error('الفاتورة غير موجودة.');
+        throw new WorkshopFinanceHttpError(404, 'الفاتورة غير موجودة.');
+      }
+      if (inv.status === 'cancelled') {
+        throw new WorkshopFinanceHttpError(409, 'لا يمكن إصدار مرتجع على فاتورة ملغاة.');
       }
 
       const serviceCredit = roundMoney(input.serviceCreditAmount || 0);
@@ -2137,7 +2230,7 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
 
       const newSubtotal = roundMoney(Math.max(0, inv.subtotal - subtotalCredit));
       const newDiscount = roundMoney(Math.min(inv.discount, newSubtotal));
-      const calc = await computeInvoiceValues(user.workspaceId, newSubtotal, newDiscount);
+      const calc = await computeInvoiceValuesWithExecutor(tx, user.workspaceId, newSubtotal, newDiscount);
 
       const taxCredit = roundMoney(Math.max(0, inv.taxAmount - calc.taxAmount));
       const totalCredit = roundMoney(Math.max(0, inv.totalAmount - calc.totalAmount));
@@ -2162,7 +2255,7 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
           throw new Error('خزينة الاسترداد المحددة غير موجودة.');
         }
         if (roundMoney(cb.balance) + 0.001 < refundAmount) {
-          throw new Error(`رصيد (${cb.name}) غير كافٍ لرد الفرق النقدي (${refundAmount}).`);
+          throw new WorkshopFinanceHttpError(409, `رصيد (${cb.name}) غير كافٍ لرد الفرق النقدي (${refundAmount}).`);
         }
         await tx
           .update(cashBoxes)
@@ -2173,11 +2266,15 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
 
       const rawRemaining = roundMoney(Math.max(0, calc.totalAmount - newPaidAmount));
       const newStatus: 'paid' | 'partial' | 'unpaid' =
-        rawRemaining <= 0.01 ? 'paid' : newPaidAmount > 0 ? 'partial' : 'unpaid';
+        rawRemaining <= 0.01 && newPaidAmount > 0.005
+          ? 'paid'
+          : newPaidAmount > 0.005
+            ? 'partial'
+            : 'unpaid';
       const finalRemaining = newStatus === 'paid' ? 0 : rawRemaining;
 
       const returnId = `CRN-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
-      const returnDate = input.returnDate || new Date().toISOString().substring(0, 10);
+      const returnDate = input.returnDate || getCairoDateString();
 
       const [insertedReturn] = await tx
         .insert(invoiceReturns)
@@ -2238,14 +2335,9 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
       ipAddress: getClientIp(req),
     });
 
-    const { workspaceId: _iw, createdAt: _ic, ...invOut } = outcome.updatedInv;
     const { workspaceId: _rw, createdAt: _rc, ...retOut } = outcome.insertedReturn;
     res.status(201).json({
-      invoice: {
-        ...invOut,
-        paymentMethod: invOut.paymentMethod ?? undefined,
-        cashBox: invOut.cashBox ?? undefined,
-      },
+      invoice: serializeInvoiceRow(outcome.updatedInv),
       invoiceReturn: {
         ...retOut,
         workOrderId: retOut.workOrderId ?? undefined,
@@ -2253,6 +2345,10 @@ apiRouter.post('/invoices/:id/returns', requireRole('owner', 'accountant'), asyn
       },
     });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -2264,36 +2360,15 @@ apiRouter.post('/expenses', requireRole('owner', 'accountant'), async (req: Auth
   const user = req.authUser!;
   try {
     const newExp = await db.transaction(async (tx) => {
-      const amount = roundMoney(input.amount);
-      const exp = {
-        workspaceId: user.workspaceId,
-        id: `EXP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
-        category: input.category,
-        amount,
-        expenseDate: input.expenseDate || new Date().toISOString().substring(0, 10),
-        description: input.description,
-        cashBox: input.cashBox,
-        paidBy: user.displayName,
-      };
-      await tx.insert(expenses).values(exp);
-      const [cb] = await tx
-        .select()
-        .from(cashBoxes)
-        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.name, input.cashBox)))
-        .limit(1)
-        .for('update');
-      if (!cb) {
-        throw new Error('الخزينة المحددة غير موجودة.');
-      }
-      await tx
-        .update(cashBoxes)
-        .set({ balance: roundMoney(Math.max(0, cb.balance - amount)) })
-        .where(and(eq(cashBoxes.workspaceId, user.workspaceId), eq(cashBoxes.id, cb.id)));
-      return exp;
+      return createExpenseInTx(tx, user.workspaceId, user.displayName, input);
     });
     const { workspaceId: _w, ...out } = newExp;
     res.status(201).json({ expense: out });
   } catch (err) {
+    if (err instanceof WorkshopFinanceHttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(400).json({ error: sanitizeHttpError(err) });
   }
 });
@@ -2387,7 +2462,7 @@ apiRouter.post('/cash-boxes/transfer', requireRole('owner', 'accountant'), async
           fromCashBox: fromBox.name,
           toCashBox: toBox.name,
           amount,
-          transferDate: input.transferDate || new Date().toISOString().substring(0, 10),
+          transferDate: input.transferDate || getCairoDateString(),
           notes: input.notes || null,
           createdBy: user.displayName,
         })
@@ -2416,7 +2491,7 @@ apiRouter.post('/cash-boxes/shift-close', requireRole('owner', 'accountant'), as
   const input = parseBody(shiftClosureCreateSchema, req.body, res);
   if (!input) return;
   const user = req.authUser!;
-  const shiftDate = input.shiftDate || new Date().toISOString().substring(0, 10);
+  const shiftDate = input.shiftDate || getCairoDateString();
 
   try {
     const inserted = await db.transaction(async (tx) => {
@@ -2675,11 +2750,8 @@ apiRouter.post('/bookings/:id/convert', requireRole('owner', 'receptionist', 'ac
         .limit(1);
       const prefix = settingsRow?.workOrderPrefix || 'JC-2026-';
 
-      const existingWos = await tx
-        .select({ id: workOrders.id })
-        .from(workOrders)
-        .where(eq(workOrders.workspaceId, user.workspaceId));
-      const newWoId = `${prefix}${String(existingWos.length + 90).padStart(3, '0')}-${crypto.randomBytes(1).toString('hex').toUpperCase()}`;
+      const woSeq = await getNextWorkspaceSequenceNumber(tx, user.workspaceId, 'work_order');
+      const newWoId = `${prefix}${String(woSeq).padStart(3, '0')}`;
 
       const newWo = {
         workspaceId: user.workspaceId,
@@ -2696,7 +2768,7 @@ apiRouter.post('/bookings/:id/convert', requireRole('owner', 'receptionist', 'ac
         status: 'pending',
         reportedIssues: booking.requestedServices,
         inspectionNotes: booking.notes || `محوّل من ${booking.kind === 'quote' ? 'عرض سعر' : 'حجز موعد'} (${booking.id})`,
-        checkInDate: new Date().toISOString().substring(0, 10),
+        checkInDate: getCairoDateString(),
         estimatedCompletionDate: booking.scheduledDate || null,
         completionDate: null,
         services: [],
@@ -3184,42 +3256,15 @@ apiRouter.patch('/admin/users/:userId/role', requireRole('owner'), async (req: A
 apiRouter.get('/admin/security-logs', requireRole('owner'), async (req: AuthRequest, res) => {
   const user = req.authUser!;
   try {
-    const rows = await db
-      .select({
-        id: activityLogs.id,
-        userName: activityLogs.userName,
-        action: activityLogs.action,
-        details: activityLogs.details,
-        severity: activityLogs.severity,
-        ipAddress: activityLogs.ipAddress,
-        timestamp: activityLogs.timestamp,
-      })
-      .from(activityLogs)
-      .where(eq(activityLogs.workspaceId, user.workspaceId))
-      .orderBy(desc(activityLogs.createdAt))
-      .limit(150);
-    res.json({ logs: rows });
+    const pageRaw = Number(req.query.page ?? 1);
+    const limitRaw = Number(req.query.limit ?? 50);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(150, Math.floor(limitRaw)) : 50;
+    const result = await getPaginatedActivityLogs(user.workspaceId, { page, limit });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: sanitizeHttpError(err) });
   }
-});
-
-// TEMPORARY DIAGNOSTIC (owner-only): remove after confirming Cloud Run trust proxy hop count
-apiRouter.get('/admin/debug-proxy', requireRole('owner'), (req: AuthRequest, res) => {
-  const rawHeader = req.headers['x-forwarded-for'];
-  const headerString = Array.isArray(rawHeader) ? rawHeader.join(', ') : (rawHeader ?? '');
-  const parts = headerString
-    ? headerString.split(',').map((item) => item.trim()).filter(Boolean)
-    : [];
-  res.json({
-    xForwardedFor: rawHeader ?? null,
-    xForwardedForCount: parts.length,
-    xForwardedForParts: parts,
-    reqIp: req.ip ?? null,
-    reqIps: req.ips,
-    socketRemoteAddress: req.socket.remoteAddress ?? null,
-    trustProxy: req.app.get('trust proxy'),
-  });
 });
 
 // ---- NOTIFICATIONS ----

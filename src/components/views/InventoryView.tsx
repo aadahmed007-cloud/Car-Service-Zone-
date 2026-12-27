@@ -7,6 +7,7 @@ import { useWorkshop } from '../../context/WorkshopContext';
 import { Part, StockStatus } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
 import { buildSafeCsv } from '../../utils/urlSecurity';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface InventoryViewProps {
   onOpenNewPart: () => void;
@@ -132,7 +133,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ onOpenNewPart, onO
         statusBadges[p.status]?.label || p.status,
       ];
     });
-    const dateTag = new Date().toISOString().substring(0, 10);
+    const dateTag = getCairoDateString();
     triggerCsvDownload(buildSafeCsv(headers, rows), `low-stock-${dateTag}.csv`);
     showToast(`تم تصدير قائمة النواقص (${lowStockParts.length} صنف) بصيغة CSV.`);
   };
@@ -170,7 +171,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ onOpenNewPart, onO
         statusBadges[p.status]?.label || p.status,
       ];
     });
-    const dateTag = new Date().toISOString().substring(0, 10);
+    const dateTag = getCairoDateString();
     triggerCsvDownload(buildSafeCsv(headers, rows), `inventory-${dateTag}.csv`);
     showToast(`تم تصدير المخزون (${filteredParts.length} صنف) بصيغة CSV.`);
   };

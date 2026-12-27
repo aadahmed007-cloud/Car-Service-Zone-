@@ -237,6 +237,12 @@ export const invoiceDiscountSchema = z
   })
   .strict();
 
+export const invoiceCancelSchema = z
+  .object({
+    reason: nonEmptyText(400),
+  })
+  .strict();
+
 export const recordPaymentSchema = z
   .object({
     amount: z.number().finite().positive().max(100_000_000),

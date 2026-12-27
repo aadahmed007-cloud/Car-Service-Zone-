@@ -94,6 +94,8 @@ export function buildInvoiceWhatsAppMessage(
       ? 'مدفوعة بالكامل'
       : invoice.status === 'partial'
       ? 'مدفوعة جزئياً'
+      : invoice.status === 'cancelled'
+      ? 'ملغاة'
       : 'غير مدفوعة';
 
   const lines: string[] = [

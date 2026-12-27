@@ -13,6 +13,7 @@ import {
   buildSafeWhatsAppUrl,
   MaintenanceReminderInfo,
 } from '../../utils/whatsapp';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface CustomersVehiclesViewProps {
   onOpenNewCustomer: () => void;
@@ -41,7 +42,7 @@ const parseIsoDate = (raw?: string | null): Date | null => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
-const formatShortDate = (d: Date): string => d.toISOString().substring(0, 10);
+const formatShortDate = (d: Date): string => getCairoDateString(d);
 
 const computeVehicleMaintenance = (
   vehicle: Vehicle,

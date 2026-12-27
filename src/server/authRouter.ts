@@ -17,11 +17,14 @@ import {
   recordFailedAuth,
 } from '../middleware/auth.ts';
 import {
+  clearSessionCookie,
   createUserSession,
   hashPassword,
   normalizeUsername,
+  parseSessionCookieFromRequest,
   revokeUserSessionByToken,
   SESSION_TOKEN_PREFIX,
+  setSessionCookie,
   verifyPassword,
 } from './passwordAuth.ts';
 import { PgRateLimitStore } from './pgRateLimitStore.ts';
@@ -242,8 +245,8 @@ authRouter.post('/setup', authAttemptLimiter, async (req, res) => {
       ipAddress: ip,
     });
 
+    setSessionCookie(req, res, session.token);
     res.status(201).json({
-      token: session.token,
       user: {
         id: ownerUser.id,
         uid: ownerUser.uid,
@@ -366,8 +369,8 @@ authRouter.post('/reset-owner', authAttemptLimiter, async (req, res) => {
       ipAddress: ip,
     });
 
+    setSessionCookie(req, res, session.token);
     res.json({
-      token: session.token,
       user: {
         id: ownerUser.id,
         uid: ownerUser.uid,
@@ -462,8 +465,8 @@ authRouter.post('/login', authAttemptLimiter, async (req, res) => {
       ipAddress: ip,
     });
 
+    setSessionCookie(req, res, session.token);
     res.json({
-      token: session.token,
       user: {
         id: account.id,
         uid: account.uid,
@@ -484,21 +487,25 @@ authRouter.post('/logout', async (req, res) => {
   const ip = getClientIp(req);
   try {
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice('Bearer '.length).trim();
-      if (token.startsWith(SESSION_TOKEN_PREFIX)) {
-        await revokeUserSessionByToken(token);
-        void logSecurityEvent({
-          userName: 'مستخدم مسجل',
-          action: 'تسجيل خروج',
-          details: 'تم إنهاء جلسة الدخول وإلغاء التوكن من قاعدة البيانات',
-          severity: 'info',
-          ipAddress: ip,
-        });
-      }
+    const bearerToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    const token = bearerToken || parseSessionCookieFromRequest(req) || '';
+    if (token.startsWith(SESSION_TOKEN_PREFIX)) {
+      await revokeUserSessionByToken(token);
+      void logSecurityEvent({
+        userName: 'مستخدم مسجل',
+        action: 'تسجيل خروج',
+        details: 'تم إنهاء جلسة الدخول وإلغاء الجلسة من قاعدة البيانات',
+        severity: 'info',
+        ipAddress: ip,
+      });
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   } catch {
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   }
 });

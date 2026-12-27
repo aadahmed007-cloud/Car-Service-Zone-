@@ -65,21 +65,30 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  const handleDeleteWorkOrderClick = (e: React.MouseEvent, woId: string, custName: string) => {
+  const handleDeleteWorkOrderClick = (
+    e: React.MouseEvent,
+    woId: string,
+    custName: string,
+    hasUnpaidInvoice = false,
+  ) => {
     e.stopPropagation();
     setConfirmConfig({
       isOpen: true,
       title: `حذف كارت الصيانة: ${woId}`,
-      message: `هل أنت تأكد من رغبتك في حذف أمر الشغل رقم (${woId}) للعميل (${custName})؟ سيتم حذف جميع الفحوصات والخدمات والقطع المرفقة بالكارت.`,
+      message: `هل أنت تأكد من رغبتك في حذف أمر الشغل رقم (${woId}) للعميل (${custName})؟ سيتم حذف جميع الفحوصات والخدمات والقطع المرفقة بالكارت${hasUnpaidInvoice ? ' وحذف الفاتورة غير المدفوعة المرتبطة به تلقائياً' : ''}.`,
       confirmText: 'تأكيد الحذف',
       cancelText: 'إلغاء',
       variant: 'danger',
       onConfirm: () => {
-        deleteWorkOrder(woId);
-        if (selectedWorkOrderId === woId) {
-          onSelectWorkOrder(null);
-        }
-        showToast(`تم حذف أمر الشغل (${woId}) بنجاح.`);
+        void (async () => {
+          const ok = await deleteWorkOrder(woId);
+          if (ok) {
+            if (selectedWorkOrderId === woId) {
+              onSelectWorkOrder(null);
+            }
+            showToast(`تم حذف أمر الشغل (${woId}) بنجاح.`);
+          }
+        })();
       }
     });
   };
@@ -228,8 +237,10 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
   };
 
   // Check if work order has a fully paid invoice (Lock State)
-  const associatedInvoice = selectedOrder 
-    ? invoices.find(i => i.workOrderId === selectedOrder.id || i.id === selectedOrder.invoiceId)
+  const associatedInvoice = selectedOrder
+    ? invoices.find(
+        (i) => (i.workOrderId === selectedOrder.id || i.id === selectedOrder.invoiceId) && i.status !== 'cancelled',
+      )
     : null;
   const isOrderLocked = associatedInvoice?.status === 'paid';
 
@@ -1119,7 +1130,9 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     </div>
                   ) : (
                     colOrders.map((wo) => {
-                      const woInvoice = invoices.find((i) => i.workOrderId === wo.id || i.id === wo.invoiceId);
+                      const woInvoice = invoices.find(
+                        (i) => (i.workOrderId === wo.id || i.id === wo.invoiceId) && i.status !== 'cancelled',
+                      );
                       const isLocked = woInvoice?.status === 'paid';
                       const canMovePrev = Boolean(prevCol) && !isLocked;
                       const canMoveNext =
@@ -1228,8 +1241,14 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
       /* Work Orders List Grid */
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredOrders.map(wo => {
-          const woInvoice = invoices.find(i => i.workOrderId === wo.id || i.id === wo.invoiceId);
+          const woInvoice = invoices.find(
+            (i) => (i.workOrderId === wo.id || i.id === wo.invoiceId) && i.status !== 'cancelled',
+          );
           const isLocked = woInvoice?.status === 'paid';
+          const hasCollectedPayments = Boolean(
+            woInvoice &&
+              (woInvoice.paidAmount > 0.005 || woInvoice.status === 'paid' || woInvoice.status === 'partial'),
+          );
 
           return (
             <div
@@ -1279,9 +1298,9 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       <span>إصدار الفاتورة</span>
                     </button>
                   )}
-                  {!isLocked && (
+                  {!isLocked && !hasCollectedPayments && (
                     <button
-                      onClick={(e) => handleDeleteWorkOrderClick(e, wo.id, wo.customerName)}
+                      onClick={(e) => handleDeleteWorkOrderClick(e, wo.id, wo.customerName, Boolean(woInvoice))}
                       title="حذف أمر الشغل"
                       className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                     >

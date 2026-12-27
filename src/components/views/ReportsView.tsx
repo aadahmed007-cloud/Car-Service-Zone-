@@ -32,6 +32,12 @@ import {
   exportStandalonePdf,
   printStandaloneHtml,
 } from '../../utils/printDocument';
+import {
+  getCairoDateOffsetString,
+  getCairoDateString,
+  getCairoMonthStartString,
+  WORKSHOP_TIMEZONE,
+} from '../../utils/dateTime';
 
 type TimeRangeKey = 'day' | 'week' | 'month' | 'all' | 'custom';
 
@@ -46,40 +52,47 @@ function formatMonthLabel(monthKey: string): string {
   const month = Number(monthStr);
   if (!year || !month) return monthKey;
   try {
-    return new Intl.DateTimeFormat('ar-EG', { month: 'long', year: 'numeric' }).format(
-      new Date(year, month - 1, 1),
-    );
+    return new Intl.DateTimeFormat('ar-EG', {
+      timeZone: WORKSHOP_TIMEZONE,
+      month: 'long',
+      year: 'numeric',
+    }).format(new Date(Date.UTC(year, month - 1, 15)));
   } catch {
     return monthKey;
   }
 }
 
 export const ReportsView: React.FC = () => {
-  const { workOrders, parts, invoices, invoiceReturns, expenses, users, settings } = useWorkshop();
+  const {
+    workOrders,
+    parts,
+    reportsInvoices: invoices,
+    reportsInvoiceReturns: invoiceReturns,
+    reportsExpenses: expenses,
+    ensureReportsData,
+    users,
+    settings,
+  } = useWorkshop();
+
+  React.useEffect(() => {
+    void ensureReportsData();
+  }, [ensureReportsData]);
 
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('month');
-  const [customFrom, setCustomFrom] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().substring(0, 10);
-  });
-  const [customTo, setCustomTo] = useState<string>(() => new Date().toISOString().substring(0, 10));
+  const [customFrom, setCustomFrom] = useState<string>(() => getCairoMonthStartString());
+  const [customTo, setCustomTo] = useState<string>(() => getCairoDateString());
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
   const dateBounds = useMemo(() => {
-    const now = new Date();
-    const today = now.toISOString().substring(0, 10);
+    const today = getCairoDateString();
     if (timeRange === 'day') {
       return { from: today, to: today };
     }
     if (timeRange === 'week') {
-      const start = new Date(now);
-      start.setDate(now.getDate() - 6);
-      return { from: start.toISOString().substring(0, 10), to: today };
+      return { from: getCairoDateOffsetString(-6), to: today };
     }
     if (timeRange === 'month') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      return { from: start.toISOString().substring(0, 10), to: today };
+      return { from: getCairoMonthStartString(), to: today };
     }
     if (timeRange === 'custom') {
       return { from: customFrom || '', to: customTo || '' };
@@ -153,7 +166,7 @@ export const ReportsView: React.FC = () => {
   };
 
   const filteredInvoices = useMemo(
-    () => invoices.filter((i) => inRange(i.issueDate)),
+    () => invoices.filter((i) => i.status !== 'cancelled' && inRange(i.issueDate)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [invoices, dateBounds.from, dateBounds.to, timeRange],
   );
@@ -248,6 +261,7 @@ export const ReportsView: React.FC = () => {
     };
 
     invoices.forEach((inv) => {
+      if (inv.status === 'cancelled') return;
       const m = toIsoDate(inv.issueDate).substring(0, 7);
       if (!m) return;
       const row = ensure(m);
@@ -425,10 +439,16 @@ export const ReportsView: React.FC = () => {
         inv.paidAmount,
         inv.remainingAmount,
         inv.paymentMethod || 'نقدي',
-        inv.status === 'paid' ? 'مدفوعة بالكامل' : inv.status === 'partial' ? 'مدفوعة جزئياً' : 'معلقة',
+        inv.status === 'paid'
+          ? 'مدفوعة بالكامل'
+          : inv.status === 'partial'
+            ? 'مدفوعة جزئياً'
+            : inv.status === 'cancelled'
+              ? 'ملغاة'
+              : 'معلقة',
       ];
     });
-    downloadCsv(`فواتير_ورشة_${new Date().toISOString().substring(0, 10)}.csv`, headers, rows);
+    downloadCsv(`فواتير_ورشة_${getCairoDateString()}.csv`, headers, rows);
   };
 
   const exportMonthlyCsv = () => {
@@ -458,14 +478,14 @@ export const ReportsView: React.FC = () => {
       r.invoiceCount,
       r.expenseCount,
     ]);
-    downloadCsv(`ملخص_ربحية_شهري_${new Date().toISOString().substring(0, 10)}.csv`, headers, rows);
+    downloadCsv(`ملخص_ربحية_شهري_${getCairoDateString()}.csv`, headers, rows);
   };
 
   const buildReportHtml = () =>
     buildFinancialReportDocumentHtml(
       {
         periodLabel,
-        generatedAt: new Date().toISOString().substring(0, 10),
+        generatedAt: getCairoDateString(),
         totalRevenue: periodMetrics.totalRevenue,
         laborRevenue: periodMetrics.laborRevenue,
         partsRevenue: periodMetrics.partsRevenue,
@@ -507,7 +527,7 @@ export const ReportsView: React.FC = () => {
       await exportStandalonePdf(
         html,
         `التقرير المالي - ${settings.name}`,
-        `financial-report-${new Date().toISOString().substring(0, 10)}.pdf`,
+        `financial-report-${getCairoDateString()}.pdf`,
       );
     } finally {
       setIsExportingPdf(false);

@@ -6,6 +6,14 @@ import {
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
 import {
+  formatCairoArabicDate,
+  getCairoDateOffsetString,
+  getCairoDateString,
+  getCairoMonthKey,
+  getCairoPreviousMonthKey,
+  WORKSHOP_TIMEZONE,
+} from '../../utils/dateTime';
+import {
   ResponsiveContainer,
   AreaChart,
   Area,
@@ -34,7 +42,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenNewExpense,
   onOpenNewPart
 }) => {
-  const { workOrders, parts, invoices, expenses, suppliers, addPurchaseOrder, settings, currentRole, themeMode } = useWorkshop();
+  const {
+    workOrders,
+    parts,
+    reportsInvoices: invoices,
+    reportsExpenses: expenses,
+    ensureReportsData,
+    suppliers,
+    addPurchaseOrder,
+    settings,
+    currentRole,
+    themeMode,
+  } = useWorkshop();
+
+  React.useEffect(() => {
+    void ensureReportsData();
+  }, [ensureReportsData]);
 
   // Suggestion 1: Dashboard filter period state
   const [filterPeriod, setFilterPeriod] = React.useState<'today' | 'week' | 'month' | 'all'>('all');
@@ -45,28 +68,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [quickPOSupplierId, setQuickPOSupplierId] = React.useState<string>('');
   const [quickPOSuccess, setQuickPOSuccess] = React.useState<string | null>(null);
 
-  // Helper callback for date range matching
+  // Helper callback for date range matching in Africa/Cairo timezone
   const isDateInPeriod = React.useCallback((dateStr: string) => {
     if (!dateStr) return false;
     if (filterPeriod === 'all') return true;
 
-    const today = new Date();
-    const todayStr = today.toISOString().substring(0, 10);
+    const normalizedDate = dateStr.substring(0, 10);
+    const todayStr = getCairoDateString();
 
     if (filterPeriod === 'today') {
-      return dateStr === todayStr;
+      return normalizedDate === todayStr;
     }
 
-    const itemDate = new Date(dateStr);
-    const diffTime = today.getTime() - itemDate.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
     if (filterPeriod === 'week') {
-      return diffDays >= 0 && diffDays <= 7;
+      const weekStart = getCairoDateOffsetString(-6);
+      return normalizedDate >= weekStart && normalizedDate <= todayStr;
     }
 
     if (filterPeriod === 'month') {
-      return diffDays >= 0 && diffDays <= 30;
+      const monthStart = getCairoDateOffsetString(-29);
+      return normalizedDate >= monthStart && normalizedDate <= todayStr;
     }
 
     return true;
@@ -74,7 +95,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Dynamically Filter data collections based on selection
   const filteredInvoices = React.useMemo(() => {
-    return invoices.filter(i => isDateInPeriod(i.issueDate));
+    return invoices.filter(i => i.status !== 'cancelled' && isDateInPeriod(i.issueDate));
   }, [invoices, isDateInPeriod]);
 
   const filteredWorkOrders = React.useMemo(() => {
@@ -196,19 +217,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // Detailed Monthly Net Profit & Monthly Expenses Metrics (Current Calendar Month vs Previous Month)
   const monthlyFinance = React.useMemo(() => {
     const now = new Date();
-    const toMonthKey = (d: Date) =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const currentMonthKey = toMonthKey(now);
-    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const prevMonthKey = toMonthKey(prevMonthDate);
+    const currentMonthKey = getCairoMonthKey(now);
+    const prevMonthKey = getCairoPreviousMonthKey(now);
 
     const monthLabel = new Intl.DateTimeFormat('ar-EG', {
+      timeZone: WORKSHOP_TIMEZONE,
       month: 'long',
       year: 'numeric',
     }).format(now);
 
-    const curInvoices = invoices.filter((i) => (i.issueDate || '').startsWith(currentMonthKey));
-    const prevInvoices = invoices.filter((i) => (i.issueDate || '').startsWith(prevMonthKey));
+    const curInvoices = invoices.filter((i) => i.status !== 'cancelled' && (i.issueDate || '').startsWith(currentMonthKey));
+    const prevInvoices = invoices.filter((i) => i.status !== 'cancelled' && (i.issueDate || '').startsWith(prevMonthKey));
     const curExpenses = expenses.filter((e) => (e.expenseDate || '').startsWith(currentMonthKey));
     const prevExpenses = expenses.filter((e) => (e.expenseDate || '').startsWith(prevMonthKey));
 
@@ -281,7 +300,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#0F172A] p-5 rounded-3xl border border-slate-800">
         <div>
           <div className="flex items-center gap-2 text-xs font-bold text-orange-400 mb-1">
-            <Calendar className="w-3.5 h-3.5" /> {new Date().toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+            <Calendar className="w-3.5 h-3.5" /> {formatCairoArabicDate()}
           </div>
           <h2 className="text-xl sm:text-2xl font-extrabold text-white">لوحة التحكم - Car Service Zone</h2>
           <p className="text-xs text-slate-400">متابعة الفحص، أوامر الصيانة، المخزون والإيرادات لحظياً</p>
@@ -1035,7 +1054,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   addPurchaseOrder({
                     supplierId: supplier.id,
                     supplierName: supplier.name,
-                    orderDate: new Date().toISOString().substring(0, 10),
+                    orderDate: getCairoDateString(),
                     items: [{
                       partId: selectedPartForQuickPO.id,
                       partName: selectedPartForQuickPO.name,

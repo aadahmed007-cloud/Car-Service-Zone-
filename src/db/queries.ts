@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   activityLogs,
@@ -21,9 +21,20 @@ import {
   vehicles,
   workOrders,
   workshopSettings,
+  workspaceCounters,
   workspaces,
 } from './schema.ts';
 import type { AppUserRole } from '../server/validation.ts';
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export type WorkspaceCounterKey = 'work_order' | 'invoice' | 'purchase_order';
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export interface AuthenticatedUser {
   id: number;
@@ -47,6 +58,82 @@ export function recalculateStockStatus(
 
 export function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Atomically increments a per-workspace sequential counter inside an active transaction.
+ * Seeds from existing records on first run so legacy workspaces continue sequentially without collisions.
+ */
+export async function getNextWorkspaceSequenceNumber(
+  tx: DbTransaction,
+  workspaceId: number,
+  counterKey: WorkspaceCounterKey,
+): Promise<number> {
+  const lockKeyNum = counterKey === 'work_order' ? 1001 : counterKey === 'invoice' ? 1002 : 1003;
+
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${workspaceId}, ${lockKeyNum})`);
+
+  const [existing] = await tx
+    .select({ lastValue: workspaceCounters.lastValue })
+    .from(workspaceCounters)
+    .where(
+      and(
+        eq(workspaceCounters.workspaceId, workspaceId),
+        eq(workspaceCounters.counterKey, counterKey),
+      ),
+    )
+    .limit(1);
+
+  if (existing) {
+    const [updated] = await tx
+      .update(workspaceCounters)
+      .set({
+        lastValue: sql`${workspaceCounters.lastValue} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(workspaceCounters.workspaceId, workspaceId),
+          eq(workspaceCounters.counterKey, counterKey),
+        ),
+      )
+      .returning({ lastValue: workspaceCounters.lastValue });
+    return updated.lastValue;
+  }
+
+  const existingRows =
+    counterKey === 'work_order'
+      ? await tx.select({ id: workOrders.id }).from(workOrders).where(eq(workOrders.workspaceId, workspaceId))
+      : counterKey === 'invoice'
+        ? await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.workspaceId, workspaceId))
+        : await tx
+            .select({ id: purchaseOrders.id })
+            .from(purchaseOrders)
+            .where(eq(purchaseOrders.workspaceId, workspaceId));
+
+  let maxParsed = 0;
+  const pattern = counterKey === 'purchase_order' ? /(\d+)$/ : /(\d+)(?:-[0-9A-Za-z]{2})?$/;
+  for (const row of existingRows) {
+    const match = row.id.match(pattern);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1_000_000_000 && parsed > maxParsed) {
+        maxParsed = parsed;
+      }
+    }
+  }
+
+  const seedBase = Math.max(existingRows.length, maxParsed);
+  const nextValue = seedBase + 1;
+
+  await tx.insert(workspaceCounters).values({
+    workspaceId,
+    counterKey,
+    lastValue: nextValue,
+    updatedAt: new Date(),
+  });
+
+  return nextValue;
 }
 
 export async function findAuthenticatedUserByUid(uid: string): Promise<AuthenticatedUser | null> {
@@ -174,8 +261,14 @@ export async function getOrCreateAuthenticatedUser(
   }
 }
 
-export async function getWorkspaceBootstrap(workspaceId: number, includeSecurityLogs: boolean) {
+const BOOTSTRAP_PAGE_LIMIT = 50;
+
+export async function getWorkspaceBootstrap(workspaceId: number, role: AppUserRole) {
   try {
+    const canViewInvoices = role !== 'technician';
+    const canViewTreasury = role === 'owner' || role === 'accountant';
+    const canViewSecurityLogs = role === 'owner';
+
     const [
       settingsRows,
       customerRows,
@@ -185,6 +278,7 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
       poRows,
       woRows,
       invoiceRows,
+      invoiceCountRows,
       paymentRows,
       expenseRows,
       cashBoxRows,
@@ -196,6 +290,8 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
       notifRows,
       staffRows,
       logRows,
+      logCountRows,
+      securityAlertCountRows,
     ] = await Promise.all([
       db.select().from(workshopSettings).where(eq(workshopSettings.workspaceId, workspaceId)).limit(1),
       db.select().from(customers).where(eq(customers.workspaceId, workspaceId)),
@@ -203,19 +299,80 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
       db.select().from(parts).where(eq(parts.workspaceId, workspaceId)),
       db.select().from(suppliers).where(eq(suppliers.workspaceId, workspaceId)),
       db.select().from(purchaseOrders).where(eq(purchaseOrders.workspaceId, workspaceId)),
-      db.select().from(workOrders).where(eq(workOrders.workspaceId, workspaceId)).orderBy(desc(workOrders.createdAt)),
-      db.select().from(invoices).where(eq(invoices.workspaceId, workspaceId)).orderBy(desc(invoices.createdAt)),
-      db.select().from(payments).where(eq(payments.workspaceId, workspaceId)).orderBy(desc(payments.createdAt)),
-      db.select().from(expenses).where(eq(expenses.workspaceId, workspaceId)).orderBy(desc(expenses.createdAt)),
-      db.select().from(cashBoxes).where(eq(cashBoxes.workspaceId, workspaceId)),
-      db.select().from(cashBoxTransfers).where(eq(cashBoxTransfers.workspaceId, workspaceId)).orderBy(desc(cashBoxTransfers.createdAt)),
-      db.select().from(shiftClosures).where(eq(shiftClosures.workspaceId, workspaceId)).orderBy(desc(shiftClosures.createdAt)),
-      db.select().from(serviceBookings).where(eq(serviceBookings.workspaceId, workspaceId)).orderBy(desc(serviceBookings.createdAt)),
-      db.select().from(supplierPayments).where(eq(supplierPayments.workspaceId, workspaceId)).orderBy(desc(supplierPayments.createdAt)),
-      db.select().from(invoiceReturns).where(eq(invoiceReturns.workspaceId, workspaceId)).orderBy(desc(invoiceReturns.createdAt)),
-      db.select().from(notifications).where(eq(notifications.workspaceId, workspaceId)).orderBy(desc(notifications.createdAt)).limit(50),
+      db
+        .select()
+        .from(workOrders)
+        .where(eq(workOrders.workspaceId, workspaceId))
+        .orderBy(desc(workOrders.createdAt)),
+      canViewInvoices
+        ? db
+            .select()
+            .from(invoices)
+            .where(eq(invoices.workspaceId, workspaceId))
+            .orderBy(desc(invoices.createdAt), desc(invoices.id))
+            .limit(BOOTSTRAP_PAGE_LIMIT)
+        : Promise.resolve([]),
+      canViewInvoices
+        ? db.select({ total: count() }).from(invoices).where(eq(invoices.workspaceId, workspaceId))
+        : Promise.resolve([{ total: 0 }]),
+      canViewInvoices
+        ? db
+            .select()
+            .from(payments)
+            .where(eq(payments.workspaceId, workspaceId))
+            .orderBy(desc(payments.createdAt))
+        : Promise.resolve([]),
+      canViewTreasury
+        ? db
+            .select()
+            .from(expenses)
+            .where(eq(expenses.workspaceId, workspaceId))
+            .orderBy(desc(expenses.createdAt))
+        : Promise.resolve([]),
+      canViewTreasury
+        ? db.select().from(cashBoxes).where(eq(cashBoxes.workspaceId, workspaceId))
+        : Promise.resolve([]),
+      canViewTreasury
+        ? db
+            .select()
+            .from(cashBoxTransfers)
+            .where(eq(cashBoxTransfers.workspaceId, workspaceId))
+            .orderBy(desc(cashBoxTransfers.createdAt))
+        : Promise.resolve([]),
+      canViewTreasury
+        ? db
+            .select()
+            .from(shiftClosures)
+            .where(eq(shiftClosures.workspaceId, workspaceId))
+            .orderBy(desc(shiftClosures.createdAt))
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(serviceBookings)
+        .where(eq(serviceBookings.workspaceId, workspaceId))
+        .orderBy(desc(serviceBookings.createdAt)),
+      canViewTreasury
+        ? db
+            .select()
+            .from(supplierPayments)
+            .where(eq(supplierPayments.workspaceId, workspaceId))
+            .orderBy(desc(supplierPayments.createdAt))
+        : Promise.resolve([]),
+      canViewInvoices
+        ? db
+            .select()
+            .from(invoiceReturns)
+            .where(eq(invoiceReturns.workspaceId, workspaceId))
+            .orderBy(desc(invoiceReturns.createdAt))
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(notifications)
+        .where(eq(notifications.workspaceId, workspaceId))
+        .orderBy(desc(notifications.createdAt))
+        .limit(50),
       db.select().from(staffMembers).where(eq(staffMembers.workspaceId, workspaceId)),
-      includeSecurityLogs
+      canViewSecurityLogs
         ? db
             .select({
               id: activityLogs.id,
@@ -223,14 +380,33 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
               action: activityLogs.action,
               details: activityLogs.details,
               severity: activityLogs.severity,
+              ipAddress: activityLogs.ipAddress,
               timestamp: activityLogs.timestamp,
             })
             .from(activityLogs)
             .where(eq(activityLogs.workspaceId, workspaceId))
-            .orderBy(desc(activityLogs.createdAt))
-            .limit(100)
+            .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
+            .limit(BOOTSTRAP_PAGE_LIMIT)
         : Promise.resolve([]),
+      canViewSecurityLogs
+        ? db.select({ total: count() }).from(activityLogs).where(eq(activityLogs.workspaceId, workspaceId))
+        : Promise.resolve([{ total: 0 }]),
+      canViewSecurityLogs
+        ? db
+            .select({ total: count() })
+            .from(activityLogs)
+            .where(
+              and(
+                eq(activityLogs.workspaceId, workspaceId),
+                inArray(activityLogs.severity, ['warning', 'critical']),
+              ),
+            )
+        : Promise.resolve([{ total: 0 }]),
     ]);
+
+    const invoicesTotal = Number(invoiceCountRows[0]?.total ?? 0);
+    const logsTotal = Number(logCountRows[0]?.total ?? 0);
+    const securityAlertCount = Number(securityAlertCountRows[0]?.total ?? 0);
 
     const rawSettings = settingsRows[0];
     return {
@@ -295,7 +471,16 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
         ...inv,
         paymentMethod: inv.paymentMethod ?? undefined,
         cashBox: inv.cashBox ?? undefined,
+        cancelledAt: inv.cancelledAt ?? undefined,
+        cancelledBy: inv.cancelledBy ?? undefined,
+        cancellationReason: inv.cancellationReason ?? undefined,
       })),
+      invoicesPagination: {
+        page: 1,
+        limit: BOOTSTRAP_PAGE_LIMIT,
+        total: invoicesTotal,
+        totalPages: Math.max(1, Math.ceil(invoicesTotal / BOOTSTRAP_PAGE_LIMIT)),
+      } satisfies PaginationMeta,
       payments: paymentRows.map(({ workspaceId: _w, createdAt: _c, ...p }) => p),
       expenses: expenseRows.map(({ workspaceId: _w, createdAt: _c, ...e }) => e),
       cashBoxes: cashBoxRows.map(({ workspaceId: _w, ...cb }) => cb),
@@ -312,6 +497,7 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
         scheduledTime: b.scheduledTime ?? undefined,
         notes: b.notes ?? undefined,
         workOrderId: b.workOrderId ?? undefined,
+        estimatedCost: role === 'technician' ? 0 : b.estimatedCost,
       })),
       supplierPayments: supplierPaymentRows.map(({ workspaceId: _w, createdAt: _c, ...sp }) => ({
         ...sp,
@@ -329,11 +515,192 @@ export async function getWorkspaceBootstrap(workspaceId: number, includeSecurity
         avatar: u.avatar ?? undefined,
       })),
       activityLogs: logRows,
+      activityLogsPagination: {
+        page: 1,
+        limit: BOOTSTRAP_PAGE_LIMIT,
+        total: logsTotal,
+        totalPages: Math.max(1, Math.ceil(logsTotal / BOOTSTRAP_PAGE_LIMIT)),
+      } satisfies PaginationMeta,
+      securityAlertCount,
     };
   } catch (error) {
     console.error('Failed to load workspace bootstrap:', error);
     throw new Error('تعذّر تحميل بيانات الورشة من قاعدة البيانات.', { cause: error });
   }
+}
+
+export async function getPaginatedInvoices(
+  workspaceId: number,
+  options: { page?: number; limit?: number; status?: string; q?: string },
+) {
+  const limit = Math.min(100, Math.max(1, options.limit ?? BOOTSTRAP_PAGE_LIMIT));
+  const requestedPage = Math.max(1, options.page ?? 1);
+  const conditions = [eq(invoices.workspaceId, workspaceId)];
+
+  if (options.status === 'paid') {
+    conditions.push(eq(invoices.status, 'paid'));
+  } else if (options.status === 'pending') {
+    conditions.push(inArray(invoices.status, ['unpaid', 'partial']));
+  } else if (options.status === 'cancelled') {
+    conditions.push(eq(invoices.status, 'cancelled'));
+  }
+
+  const trimmedQuery = options.q?.trim();
+  if (trimmedQuery) {
+    const pattern = `%${trimmedQuery}%`;
+    const searchCondition = or(
+      ilike(invoices.id, pattern),
+      ilike(invoices.customerName, pattern),
+      ilike(invoices.plateNumber, pattern),
+      ilike(invoices.workOrderId, pattern),
+    );
+    if (searchCondition) {
+      conditions.push(searchCondition);
+    }
+  }
+
+  const whereClause = and(...conditions);
+  const [countRow] = await db.select({ total: count() }).from(invoices).where(whereClause);
+  const total = Number(countRow?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(requestedPage, totalPages);
+  const offset = (page - 1) * limit;
+
+  const rows = await db
+    .select()
+    .from(invoices)
+    .where(whereClause)
+    .orderBy(desc(invoices.createdAt), desc(invoices.id))
+    .limit(limit)
+    .offset(offset);
+
+  return {
+    invoices: rows.map(({ workspaceId: _w, createdAt: _c, ...inv }) => ({
+      ...inv,
+      paymentMethod: inv.paymentMethod ?? undefined,
+      cashBox: inv.cashBox ?? undefined,
+      cancelledAt: inv.cancelledAt ?? undefined,
+      cancelledBy: inv.cancelledBy ?? undefined,
+      cancellationReason: inv.cancellationReason ?? undefined,
+    })),
+    pagination: { page, limit, total, totalPages } satisfies PaginationMeta,
+  };
+}
+
+export async function getInvoiceByIdForWorkspace(workspaceId: number, id: string) {
+  const [row] = await db
+    .select()
+    .from(invoices)
+    .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, id)))
+    .limit(1);
+  if (!row) return null;
+  const { workspaceId: _w, createdAt: _c, ...inv } = row;
+  return {
+    ...inv,
+    paymentMethod: inv.paymentMethod ?? undefined,
+    cashBox: inv.cashBox ?? undefined,
+    cancelledAt: inv.cancelledAt ?? undefined,
+    cancelledBy: inv.cancelledBy ?? undefined,
+    cancellationReason: inv.cancellationReason ?? undefined,
+  };
+}
+
+export async function getPaginatedActivityLogs(
+  workspaceId: number,
+  options: { page?: number; limit?: number },
+) {
+  const limit = Math.min(150, Math.max(1, options.limit ?? BOOTSTRAP_PAGE_LIMIT));
+  const requestedPage = Math.max(1, options.page ?? 1);
+  const whereClause = eq(activityLogs.workspaceId, workspaceId);
+
+  const [[countRow], [alertRow]] = await Promise.all([
+    db.select({ total: count() }).from(activityLogs).where(whereClause),
+    db
+      .select({ total: count() })
+      .from(activityLogs)
+      .where(and(whereClause, inArray(activityLogs.severity, ['warning', 'critical']))),
+  ]);
+
+  const total = Number(countRow?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(requestedPage, totalPages);
+  const offset = (page - 1) * limit;
+
+  const rows = await db
+    .select({
+      id: activityLogs.id,
+      userName: activityLogs.userName,
+      action: activityLogs.action,
+      details: activityLogs.details,
+      severity: activityLogs.severity,
+      ipAddress: activityLogs.ipAddress,
+      timestamp: activityLogs.timestamp,
+    })
+    .from(activityLogs)
+    .where(whereClause)
+    .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
+    .limit(limit)
+    .offset(offset);
+
+  return {
+    logs: rows,
+    pagination: { page, limit, total, totalPages } satisfies PaginationMeta,
+    securityAlertCount: Number(alertRow?.total ?? 0),
+  };
+}
+
+export async function getWorkspaceReportsData(workspaceId: number, role: AppUserRole) {
+  const canViewInvoices = role !== 'technician';
+  const canViewTreasury = role === 'owner' || role === 'accountant';
+
+  const [invoiceRows, paymentRows, expenseRows, returnRows] = await Promise.all([
+    canViewInvoices
+      ? db
+          .select()
+          .from(invoices)
+          .where(eq(invoices.workspaceId, workspaceId))
+          .orderBy(desc(invoices.createdAt), desc(invoices.id))
+      : Promise.resolve([]),
+    canViewInvoices
+      ? db
+          .select()
+          .from(payments)
+          .where(eq(payments.workspaceId, workspaceId))
+          .orderBy(desc(payments.createdAt))
+      : Promise.resolve([]),
+    canViewTreasury
+      ? db
+          .select()
+          .from(expenses)
+          .where(eq(expenses.workspaceId, workspaceId))
+          .orderBy(desc(expenses.createdAt))
+      : Promise.resolve([]),
+    canViewInvoices
+      ? db
+          .select()
+          .from(invoiceReturns)
+          .where(eq(invoiceReturns.workspaceId, workspaceId))
+          .orderBy(desc(invoiceReturns.createdAt))
+      : Promise.resolve([]),
+  ]);
+
+  return {
+    invoices: invoiceRows.map(({ workspaceId: _w, createdAt: _c, ...inv }) => ({
+      ...inv,
+      paymentMethod: inv.paymentMethod ?? undefined,
+      cashBox: inv.cashBox ?? undefined,
+      cancelledAt: inv.cancelledAt ?? undefined,
+      cancelledBy: inv.cancelledBy ?? undefined,
+      cancellationReason: inv.cancellationReason ?? undefined,
+    })),
+    payments: paymentRows.map(({ workspaceId: _w, createdAt: _c, ...p }) => p),
+    expenses: expenseRows.map(({ workspaceId: _w, createdAt: _c, ...e }) => e),
+    invoiceReturns: returnRows.map(({ workspaceId: _w, createdAt: _c, ...ir }) => ({
+      ...ir,
+      workOrderId: ir.workOrderId ?? undefined,
+      refundCashBox: ir.refundCashBox ?? undefined,
+    })),
+  };
 }
 
 export async function isWorkOrderFinanciallyLocked(

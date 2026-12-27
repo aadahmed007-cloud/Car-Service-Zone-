@@ -1,15 +1,11 @@
-// Holds the active custom session Bearer token strictly in JavaScript memory
-// (never persisted in localStorage or sessionStorage).
-let sessionToken: string | null = null;
+// Tracks whether an HttpOnly cookie session is currently active in-memory for the UI lifecycle.
+// Session credentials live strictly inside the HttpOnly csz_session cookie managed by the server.
+let cookieSessionActive = false;
 
-export function getSessionToken(): string | null {
-  return sessionToken;
+export function isCookieSessionActive(): boolean {
+  return cookieSessionActive;
 }
 
-export function setSessionToken(token: string | null): void {
-  sessionToken = token && token.trim() ? token.trim() : null;
-}
-
-export function clearSessionToken(): void {
-  sessionToken = null;
+export function setCookieSessionActive(active: boolean): void {
+  cookieSessionActive = active;
 }

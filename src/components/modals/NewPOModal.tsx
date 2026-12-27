@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, ShoppingCart, Plus, Trash2 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface NewPOModalProps {
   isOpen: boolean;
@@ -48,7 +49,7 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
     addPurchaseOrder({
       supplierId,
       supplierName: suppliers.find(s => s.id === supplierId)?.name || '',
-      orderDate: new Date().toISOString().substring(0, 10),
+      orderDate: getCairoDateString(),
       items,
       totalAmount: totalPoAmount
     });

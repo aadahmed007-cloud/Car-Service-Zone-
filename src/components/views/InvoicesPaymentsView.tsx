@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Receipt, Printer, CheckCircle2, DollarSign, CreditCard, Building,
-  Wallet, FileText, Trash2, MessageCircle, Copy, FileDown, Loader2, History, AlertCircle, Search,
+  Wallet, FileText, Trash2, Ban, MessageCircle, Copy, FileDown, Loader2, History, AlertCircle, Search,
   RotateCcw, X, PackageCheck
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
@@ -10,6 +10,7 @@ import { ConfirmModal } from '../modals/ConfirmModal';
 import { PrintableInvoice } from '../shared/PrintableInvoice';
 import { buildInvoiceWhatsAppMessage, buildSafeWhatsAppUrl } from '../../utils/whatsapp';
 import { buildInvoiceDocumentHtml, exportStandalonePdf, PrintDocumentFormat } from '../../utils/printDocument';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface InvoicesPaymentsViewProps {
   onOpenInvoiceModal: (workOrderId: string) => void;
@@ -30,6 +31,9 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
 }) => {
   const {
     invoices,
+    invoicesPagination,
+    loadInvoicesPage,
+    fetchInvoiceById,
     payments,
     invoiceReturns,
     workOrders,
@@ -39,14 +43,17 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     createInvoiceReturn,
     updateInvoiceDiscount,
     updateWorkOrderStatus,
+    cancelInvoice,
     deleteInvoice,
     cashBoxes,
     settings,
     currentRole,
   } = useWorkshop();
 
-  const [filterStatus, setFilterStatus] = useState<'all' | 'paid' | 'pending'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'paid' | 'pending' | 'cancelled'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isServerFiltered, setIsServerFiltered] = useState(false);
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(
     externalSelectedInvoiceId || invoices[0]?.id || null,
   );
@@ -57,8 +64,41 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
       setSelectedInvoiceId(externalSelectedInvoiceId);
       setFilterStatus('all');
       setSearchQuery('');
+      if (!invoices.some((i) => i.id === externalSelectedInvoiceId)) {
+        void fetchInvoiceById(externalSelectedInvoiceId);
+      }
     }
-  }, [externalSelectedInvoiceId]);
+  }, [externalSelectedInvoiceId, fetchInvoiceById, invoices]);
+
+  const shouldUseServerQuery =
+    invoicesPagination.total > invoicesPagination.limit ||
+    invoicesPagination.page > 1 ||
+    isServerFiltered;
+
+  const isFirstFilterRunRef = React.useRef(true);
+  useEffect(() => {
+    if (isFirstFilterRunRef.current) {
+      isFirstFilterRunRef.current = false;
+      return;
+    }
+    if (!shouldUseServerQuery) return;
+    const timer = window.setTimeout(() => {
+      setIsServerFiltered(Boolean(searchQuery.trim()) || filterStatus !== 'all');
+      setIsLoadingPage(true);
+      void loadInvoicesPage(1, { status: filterStatus, q: searchQuery }).finally(() =>
+        setIsLoadingPage(false),
+      );
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [filterStatus, loadInvoicesPage, searchQuery, shouldUseServerQuery]);
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage < 1 || nextPage > invoicesPagination.totalPages || isLoadingPage) return;
+    setIsLoadingPage(true);
+    void loadInvoicesPage(nextPage, { status: filterStatus, q: searchQuery }).finally(() =>
+      setIsLoadingPage(false),
+    );
+  };
 
   const handleSelectInvoice = (id: string | null) => {
     setSelectedInvoiceId(id);
@@ -84,10 +124,16 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
   const [returnRestock, setReturnRestock] = useState(true);
   const [returnServiceCredit, setReturnServiceCredit] = useState<string>('');
   const [returnReason, setReturnReason] = useState<string>('');
-  const [returnDate, setReturnDate] = useState<string>(() => new Date().toISOString().substring(0, 10));
+  const [returnDate, setReturnDate] = useState<string>(() => getCairoDateString());
   const [returnRefundBox, setReturnRefundBox] = useState<string>('');
   const [returnError, setReturnError] = useState<string | null>(null);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+
+  // Invoice cancellation modal state
+  const [cancelTargetInvoice, setCancelTargetInvoice] = useState<Invoice | null>(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState<string>('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [isCancellingInvoice, setIsCancellingInvoice] = useState(false);
 
   // Confirmation Modal state
   const [confirmConfig, setConfirmConfig] = useState<{
@@ -171,6 +217,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
 
   const canIssueReturn =
     Boolean(selectedInvoice) &&
+    selectedInvoice?.status !== 'cancelled' &&
     (currentRole === 'owner' || currentRole === 'accountant') &&
     (selectedInvoice?.subtotal || 0) > 0;
 
@@ -180,7 +227,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     setReturnRestock(true);
     setReturnServiceCredit('');
     setReturnReason('');
-    setReturnDate(new Date().toISOString().substring(0, 10));
+    setReturnDate(getCairoDateString());
     setReturnRefundBox(selectedInvoice.cashBox || cashBoxes[0]?.name || '');
     setReturnError(null);
     setIsReturnModalOpen(true);
@@ -308,22 +355,62 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     }
   }, [selectedInvoice?.id, selectedInvoice?.remainingAmount]);
 
+  const hasFinancialActivity = (inv: Invoice) =>
+    inv.status !== 'unpaid' ||
+    inv.paidAmount > 0.005 ||
+    payments.some((p) => p.invoiceId === inv.id) ||
+    invoiceReturns.some((r) => r.invoiceId === inv.id);
+
+  const openCancelModal = (e: React.MouseEvent, inv: Invoice) => {
+    e.stopPropagation();
+    setCancelTargetInvoice(inv);
+    setCancelReasonInput('');
+    setCancelError(null);
+  };
+
+  const handleSubmitCancelInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTargetInvoice || isCancellingInvoice) return;
+    const reason = cancelReasonInput.trim();
+    if (!reason) {
+      setCancelError('يرجى إدخال سبب إلغاء الفاتورة.');
+      return;
+    }
+    setCancelError(null);
+    setIsCancellingInvoice(true);
+    try {
+      const ok = await cancelInvoice(cancelTargetInvoice.id, reason);
+      if (ok) {
+        const cancelledId = cancelTargetInvoice.id;
+        setCancelTargetInvoice(null);
+        setCancelReasonInput('');
+        showToast(`تم إلغاء الفاتورة (${cancelledId}) وتسجيل القيد العكسي بنجاح.`);
+      }
+    } finally {
+      setIsCancellingInvoice(false);
+    }
+  };
+
   const handleDeleteInvoiceClick = (e: React.MouseEvent, inv: Invoice) => {
     e.stopPropagation();
     setConfirmConfig({
       isOpen: true,
       title: `حذف الفاتورة: ${inv.id}`,
-      message: `هل أنت متأكد من رغبتك في حذف الفاتورة رقم (${inv.id}) الصادرة للعميل (${inv.customerName}) بقيمة (${inv.totalAmount} ${settings.currency})؟ الإجراء لا يمكن التراجع عنه.`,
+      message: `هل أنت متأكد من رغبتك في حذف الفاتورة غير المدفوعة رقم (${inv.id}) الصادرة للعميل (${inv.customerName}) بقيمة (${inv.totalAmount} ${settings.currency})؟ الإجراء لا يمكن التراجع عنه.`,
       confirmText: 'تأكيد الحذف النهائي',
       cancelText: 'إلغاء',
       variant: 'danger',
       onConfirm: () => {
-        deleteInvoice(inv.id);
-        if (selectedInvoiceId === inv.id) {
-          const nextInv = invoices.find((i) => i.id !== inv.id);
-          handleSelectInvoice(nextInv ? nextInv.id : null);
-        }
-        showToast(`تم حذف الفاتورة (${inv.id}) بنجاح.`);
+        void (async () => {
+          const ok = await deleteInvoice(inv.id);
+          if (ok) {
+            if (selectedInvoiceId === inv.id) {
+              const nextInv = invoices.find((i) => i.id !== inv.id);
+              handleSelectInvoice(nextInv ? nextInv.id : null);
+            }
+            showToast(`تم حذف الفاتورة (${inv.id}) بنجاح.`);
+          }
+        })();
       },
     });
   };
@@ -335,9 +422,11 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     : '';
   const invoiceWaMessage = selectedInvoice ? buildInvoiceWhatsAppMessage(selectedInvoice, settings) : '';
   const invoiceWaUrl = selectedInvoice ? buildSafeWhatsAppUrl(invoiceCustomerPhone, invoiceWaMessage) : '';
+  const isInvoiceCancelled = selectedInvoice?.status === 'cancelled';
   const isInvoiceFullyPaid = selectedInvoice
     ? selectedInvoice.status === 'paid' && selectedInvoice.remainingAmount <= 0
     : false;
+  const isInvoiceClosed = isInvoiceFullyPaid || isInvoiceCancelled;
 
   const paidPercent =
     selectedInvoice && selectedInvoice.totalAmount > 0
@@ -360,10 +449,12 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
     }
   };
 
-  const handleApplyDiscount = () => {
-    if (selectedInvoice) {
-      updateInvoiceDiscount(selectedInvoice.id, discountAmount);
-      showToast('تم تطبيق الخصم وإعادة احتساب الفاتورة');
+  const handleApplyDiscount = async () => {
+    if (selectedInvoice && !isInvoiceCancelled) {
+      const ok = await updateInvoiceDiscount(selectedInvoice.id, discountAmount);
+      if (ok) {
+        showToast('تم تطبيق الخصم وإعادة احتساب الفاتورة');
+      }
     }
   };
 
@@ -371,7 +462,11 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
   const filteredInvoices = invoices.filter((inv) => {
     const matchesStatus =
       filterStatus === 'all' ||
-      (filterStatus === 'paid' ? inv.status === 'paid' : inv.status === 'unpaid' || inv.status === 'partial');
+      (filterStatus === 'paid'
+        ? inv.status === 'paid'
+        : filterStatus === 'cancelled'
+          ? inv.status === 'cancelled'
+          : inv.status === 'unpaid' || inv.status === 'partial');
     if (!matchesStatus) return false;
     if (!normalizedQuery) return true;
     return (
@@ -448,7 +543,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
   };
 
   const handleRecordPayment = async () => {
-    if (!selectedInvoice || isInvoiceFullyPaid || isRecordingPayment) return;
+    if (!selectedInvoice || isInvoiceClosed || isRecordingPayment) return;
     const amount = parseFloat(paymentAmountInput);
     if (!Number.isFinite(amount) || amount <= 0) {
       setPaymentError('يرجى إدخال مبلغ صحيح أكبر من صفر.');
@@ -507,6 +602,19 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
           <div className="lg:col-span-2 space-y-6">
             {selectedInvoice ? (
               <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-6 space-y-6">
+                {isInvoiceCancelled && (
+                  <div className="bg-rose-500/10 border border-rose-500/35 rounded-2xl p-4 text-xs space-y-1">
+                    <div className="font-extrabold text-rose-300 flex items-center gap-1.5">
+                      <Ban className="w-4 h-4 shrink-0" />
+                      <span>فاتورة ملغاة (تم تسجيل قيد عكسي)</span>
+                    </div>
+                    <p className="text-slate-200">السبب: {selectedInvoice.cancellationReason || '—'}</p>
+                    <p className="text-[11px] text-slate-400">
+                      بواسطة: {selectedInvoice.cancelledBy || '—'} · في: {selectedInvoice.cancelledAt || '—'}
+                    </p>
+                  </div>
+                )}
+
                 {/* Invoice Top Info Box */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="bg-slate-900/90 p-4 rounded-2xl border border-slate-800 space-y-2 text-xs">
@@ -541,14 +649,15 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                         <input
                           type="number"
                           min="0"
+                          disabled={isInvoiceCancelled}
                           value={discountAmount}
                           onChange={(e) => setDiscountAmount(parseFloat(e.target.value) || 0)}
-                          className="w-20 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-center font-bold text-white focus:outline-none"
+                          className="w-20 bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2 py-1 text-center font-bold text-white focus:outline-none"
                         />
                         <span className="text-slate-400 text-[10px] ml-1">{settings.currency}</span>
                         <button
                           onClick={handleApplyDiscount}
-                          disabled={discountAmount === selectedInvoice.discount}
+                          disabled={isInvoiceCancelled || discountAmount === selectedInvoice.discount}
                           className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors"
                         >
                           تطبيق
@@ -630,7 +739,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                 </div>
 
                 {/* Partial Payment / Deposit Box */}
-                {!isInvoiceFullyPaid && (
+                {!isInvoiceClosed && (
                   <div className="bg-slate-900/80 p-4 rounded-2xl border border-slate-800 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-xs font-bold text-slate-200">تسجيل دفعة جزئية / عربون أو تحصيل كامل</h4>
@@ -739,7 +848,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRecordPayment}
-                    disabled={isInvoiceFullyPaid || isRecordingPayment}
+                    disabled={isInvoiceClosed || isRecordingPayment}
                     className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-900/40 disabled:text-emerald-300 disabled:border disabled:border-emerald-500/30 text-white font-extrabold text-xs py-3.5 rounded-2xl shadow-xl shadow-emerald-600/20 cursor-pointer disabled:cursor-default transition-all active:scale-95 disabled:active:scale-100"
                   >
                     {isRecordingPayment ? (
@@ -748,11 +857,13 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                       <CheckCircle2 className="w-4 h-4" />
                     )}
                     <span>
-                      {isInvoiceFullyPaid
-                        ? 'تم السداد بالكامل'
-                        : willFullySettle
-                          ? 'تحصيل وإغلاق'
-                          : 'تسجيل دفعة / عربون'}
+                      {isInvoiceCancelled
+                        ? 'فاتورة ملغاة'
+                        : isInvoiceFullyPaid
+                          ? 'تم السداد بالكامل'
+                          : willFullySettle
+                            ? 'تحصيل وإغلاق'
+                            : 'تسجيل دفعة / عربون'}
                     </span>
                   </button>
 
@@ -839,11 +950,20 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                           {invoicePayments.map((pay) => (
                             <tr key={pay.id}>
                               <td className="py-2.5 px-2 text-slate-300 font-mono">{pay.paymentDate}</td>
-                              <td className="py-2.5 px-2 font-extrabold text-emerald-400">
+                              <td
+                                className={`py-2.5 px-2 font-extrabold tabular-nums ${
+                                  pay.amount < 0 ? 'text-rose-400' : 'text-emerald-400'
+                                }`}
+                              >
                                 {pay.amount.toLocaleString('ar-EG')} {settings.currency}
                               </td>
                               <td className="py-2.5 px-2 text-slate-200">
                                 {PAYMENT_METHOD_LABELS[pay.paymentMethod] || pay.paymentMethod}
+                                {pay.amount < 0 && (
+                                  <span className="mr-1.5 px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-300 text-[10px] font-bold">
+                                    قيد عكسي
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-2 text-slate-300">{pay.cashBox}</td>
                               <td className="py-2.5 px-2 text-slate-400">{pay.receivedBy}</td>
@@ -932,12 +1052,15 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
           {/* Left Side (1 Col): Invoices Catalog List */}
           <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4 h-fit">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-sm font-bold text-white">قائمة الفواتير ({filteredInvoices.length})</h3>
+              <h3 className="text-sm font-bold text-white">
+                قائمة الفواتير ({shouldUseServerQuery ? invoicesPagination.total : filteredInvoices.length})
+              </h3>
               <div className="flex items-center gap-1">
                 {([
                   { key: 'all', label: 'الكل' },
                   { key: 'paid', label: 'مدفوعة' },
                   { key: 'pending', label: 'معلقة' },
+                  { key: 'cancelled', label: 'ملغاة' },
                 ] as const).map((st) => (
                   <button
                     key={st.key}
@@ -965,60 +1088,114 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
             </div>
 
             <div className="space-y-2 max-h-[540px] overflow-y-auto">
-              {filteredInvoices.map((inv) => (
-                <div
-                  key={inv.id}
-                  onClick={() => handleSelectInvoice(inv.id)}
-                  className={`p-3.5 rounded-2xl border transition-all cursor-pointer text-xs ${
-                    selectedInvoiceId === inv.id
-                      ? 'bg-slate-800 border-orange-500 shadow-md'
-                      : 'bg-slate-900/80 border-slate-800 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-bold">
-                    <span className="text-orange-400 font-mono">{inv.id}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] ${
-                          inv.status === 'paid'
-                            ? 'bg-emerald-500/20 text-emerald-400'
+              {filteredInvoices.map((inv) => {
+                const needsCancelInsteadOfDelete = hasFinancialActivity(inv);
+                const canCancelThisInvoice = currentRole === 'owner' || currentRole === 'accountant';
+                return (
+                  <div
+                    key={inv.id}
+                    onClick={() => handleSelectInvoice(inv.id)}
+                    className={`p-3.5 rounded-2xl border transition-all cursor-pointer text-xs ${
+                      selectedInvoiceId === inv.id
+                        ? 'bg-slate-800 border-orange-500 shadow-md'
+                        : 'bg-slate-900/80 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span className="text-orange-400 font-mono">{inv.id}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] ${
+                            inv.status === 'paid'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : inv.status === 'partial'
+                                ? 'bg-blue-500/20 text-blue-300'
+                                : inv.status === 'cancelled'
+                                  ? 'bg-rose-500/20 text-rose-300'
+                                  : 'bg-amber-500/20 text-amber-400'
+                          }`}
+                        >
+                          {inv.status === 'paid'
+                            ? 'مدفوعة'
                             : inv.status === 'partial'
-                              ? 'bg-blue-500/20 text-blue-300'
-                              : 'bg-amber-500/20 text-amber-400'
+                              ? 'دفعة جزئية'
+                              : inv.status === 'cancelled'
+                                ? 'ملغاة'
+                                : 'غير مدفوعة'}
+                        </span>
+                        {inv.status !== 'cancelled' && !needsCancelInsteadOfDelete && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteInvoiceClick(e, inv)}
+                            title="حذف الفاتورة"
+                            className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {inv.status !== 'cancelled' && needsCancelInsteadOfDelete && canCancelThisInvoice && (
+                          <button
+                            type="button"
+                            onClick={(e) => openCancelModal(e, inv)}
+                            title="إلغاء الفاتورة مع قيد عكسي"
+                            className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-slate-200 font-bold mt-1">{inv.customerName}</div>
+                    <div className="text-[10px] text-slate-400">{inv.vehicleName}</div>
+                    <div className="flex items-center justify-between mt-2">
+                      {inv.status === 'cancelled' ? (
+                        <span className="text-[10px] font-bold text-rose-400">ملغاة (قيد عكسي)</span>
+                      ) : inv.remainingAmount > 0 ? (
+                        <span className="text-[10px] font-bold text-amber-300">
+                          متبقي: {inv.remainingAmount.toLocaleString('ar-EG')} {settings.currency}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-bold text-emerald-400/80">مسددة</span>
+                      )}
+                      <span
+                        className={`font-extrabold ${
+                          inv.status === 'cancelled' ? 'text-slate-500 line-through' : 'text-emerald-400'
                         }`}
                       >
-                        {inv.status === 'paid' ? 'مدفوعة' : inv.status === 'partial' ? 'دفعة جزئية' : 'غير مدفوعة'}
+                        {inv.totalAmount.toLocaleString('ar-EG')} {settings.currency}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteInvoiceClick(e, inv)}
-                        title="حذف الفاتورة"
-                        className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   </div>
-                  <div className="text-slate-200 font-bold mt-1">{inv.customerName}</div>
-                  <div className="text-[10px] text-slate-400">{inv.vehicleName}</div>
-                  <div className="flex items-center justify-between mt-2">
-                    {inv.remainingAmount > 0 ? (
-                      <span className="text-[10px] font-bold text-amber-300">
-                        متبقي: {inv.remainingAmount.toLocaleString('ar-EG')} {settings.currency}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold text-emerald-400/80">مسددة</span>
-                    )}
-                    <span className="font-extrabold text-emerald-400">
-                      {inv.totalAmount.toLocaleString('ar-EG')} {settings.currency}
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
               {filteredInvoices.length === 0 && (
                 <div className="py-8 text-center text-xs text-slate-500">لا توجد فواتير مطابقة للبحث</div>
               )}
             </div>
+
+            {invoicesPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between pt-3 border-t border-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handlePageChange(invoicesPagination.page - 1)}
+                  disabled={invoicesPagination.page <= 1 || isLoadingPage}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-bold cursor-pointer"
+                >
+                  السابق
+                </button>
+                <span className="text-slate-400 font-mono tabular-nums">
+                  صفحة {invoicesPagination.page} من {invoicesPagination.totalPages} ({invoicesPagination.total})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handlePageChange(invoicesPagination.page + 1)}
+                  disabled={invoicesPagination.page >= invoicesPagination.totalPages || isLoadingPage}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-bold cursor-pointer"
+                >
+                  التالي
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1273,6 +1450,88 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-extrabold cursor-pointer shadow-lg shadow-rose-600/20"
                 >
                   {isSubmittingReturn ? 'جاري التنفيذ...' : 'اعتماد إشعار الخصم وتعديل الرصيد'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Invoice Modal (with Reversal Entry) */}
+      {cancelTargetInvoice && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0F172A] border border-slate-800 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between p-5 border-b border-slate-800 bg-slate-900/70">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
+                  <Ban className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-white text-sm">إلغاء الفاتورة ({cancelTargetInvoice.id})</h3>
+                  <p className="text-[11px] text-slate-400">
+                    سيتم إنشاء قيد عكسي ورد المبالغ المحصلة من الخزائن المعنية
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelTargetInvoice(null)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCancelInvoice} className="p-5 space-y-4 text-xs">
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">العميل:</span>
+                  <span className="font-bold text-white">{cancelTargetInvoice.customerName}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">المبلغ المحصل المراد عكسه:</span>
+                  <span className="font-extrabold text-rose-400 tabular-nums">
+                    {cancelTargetInvoice.paidAmount.toLocaleString('ar-EG')} {settings.currency}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-300 mb-1.5">سبب إلغاء الفاتورة *</label>
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={400}
+                  value={cancelReasonInput}
+                  onChange={(e) => {
+                    setCancelReasonInput(e.target.value);
+                    setCancelError(null);
+                  }}
+                  placeholder="اكتب سبب الإلغاء بوضوح للتوثيق في سجل الأمان..."
+                  className="w-full bg-slate-900 border border-slate-800 focus:border-rose-500 rounded-xl px-3 py-2.5 text-white focus:outline-none resize-none"
+                />
+              </div>
+
+              {cancelError && (
+                <div className="bg-rose-500/15 border border-rose-500/40 text-rose-300 px-3.5 py-2.5 rounded-xl font-bold">
+                  {cancelError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCancelTargetInvoice(null)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+                >
+                  تراجع
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCancellingInvoice}
+                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-extrabold cursor-pointer shadow-lg shadow-rose-600/20"
+                >
+                  {isCancellingInvoice ? 'جاري الإلغاء...' : 'تأكيد إلغاء الفاتورة'}
                 </button>
               </div>
             </form>

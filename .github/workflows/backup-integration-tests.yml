@@ -10,6 +10,7 @@ on:
       - 'src/server/apiRouter.ts'
       - 'src/server/validation.ts'
       - 'src/db/**'
+      - 'drizzle/**'
       - 'server.ts'
       - 'tests/backup/**'
       - 'package.json'
@@ -94,14 +95,14 @@ jobs:
             }
           '
 
-      - name: Initialize schema on disposable PostgreSQL container only
+      - name: Run Drizzle SQL migrations on disposable PostgreSQL container
         env:
           SQL_HOST: 127.0.0.1
           SQL_DB_NAME: csz_backup_ci_ephemeral
           SQL_ADMIN_USER: csz_ci_test_user
           SQL_ADMIN_PASSWORD: csz_ci_test_password_ephemeral
           SQL_SSL: 'false'
-        run: bunx drizzle-kit push --config=src/db/drizzle.config.ts --force
+        run: bunx drizzle-kit migrate --config=src/db/drizzle.config.ts
 
       - name: TypeScript typecheck
         run: bun run lint

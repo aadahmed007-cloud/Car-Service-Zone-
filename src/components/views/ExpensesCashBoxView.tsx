@@ -18,6 +18,7 @@ import { ShiftClosure } from '../../types';
 import { ConfirmModal } from '../modals/ConfirmModal';
 import { buildSafeCsv } from '../../utils/urlSecurity';
 import { buildShiftClosureDocumentHtml, printStandaloneHtml } from '../../utils/printDocument';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface ExpensesCashBoxViewProps {
   onOpenNewExpense: () => void;
@@ -51,7 +52,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
     closeDailyShift,
   } = useWorkshop();
 
-  const todayIso = useMemo(() => new Date().toISOString().substring(0, 10), []);
+  const todayIso = useMemo(() => getCairoDateString(), []);
 
   const [activeLedgerTab, setActiveLedgerTab] = useState<LedgerTab>('expenses');
   const [searchQuery, setSearchQuery] = useState('');
@@ -180,7 +181,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
       e.cashBox,
       e.paidBy || '',
     ]);
-    const dateTag = new Date().toISOString().substring(0, 10);
+    const dateTag = getCairoDateString();
     triggerCsvDownload(buildSafeCsv(headers, rows), `expenses-${dateTag}.csv`);
     showToast(`تم تصدير سجل المصروفات (${filteredExpenses.length} عملية) بنجاح.`);
   };

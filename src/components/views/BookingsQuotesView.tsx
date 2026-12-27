@@ -19,6 +19,7 @@ import {
 import { useWorkshop } from '../../context/WorkshopContext';
 import { BookingKind, ServiceBooking } from '../../types';
 import { SERVICE_PACKAGES } from '../../utils/servicePackages';
+import { getCairoDateString } from '../../utils/dateTime';
 
 interface BookingsQuotesViewProps {
   onSelectWorkOrder: (id: string) => void;
@@ -58,7 +59,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
   const [kind, setKind] = useState<BookingKind>('appointment');
   const [customerId, setCustomerId] = useState('');
   const [vehicleId, setVehicleId] = useState('');
-  const [scheduledDate, setScheduledDate] = useState(() => new Date().toISOString().substring(0, 10));
+  const [scheduledDate, setScheduledDate] = useState(() => getCairoDateString());
   const [scheduledTime, setScheduledTime] = useState('10:00');
   const [requestedServices, setRequestedServices] = useState('');
   const [estimatedCost, setEstimatedCost] = useState('');
@@ -98,7 +99,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
     setEstimatedCost(String(totalServicesCost));
   };
 
-  const todayIso = new Date().toISOString().substring(0, 10);
+  const todayIso = getCairoDateString();
 
   const kpis = useMemo(() => {
     const todayScheduled = serviceBookings.filter(
@@ -137,7 +138,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
     setKind('appointment');
     setCustomerId('');
     setVehicleId('');
-    setScheduledDate(new Date().toISOString().substring(0, 10));
+    setScheduledDate(getCairoDateString());
     setScheduledTime('10:00');
     setRequestedServices('');
     setEstimatedCost('');

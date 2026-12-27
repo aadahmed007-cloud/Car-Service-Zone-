@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from '../db/index.ts';
 import { activityLogs } from '../db/schema.ts';
+import { getCairoReadableTimestamp, getCairoTimestampString } from '../utils/dateTime.ts';
 
 export type LogSeverity = 'info' | 'warning' | 'critical';
 
@@ -54,7 +55,7 @@ export async function sendSecurityAlert(params: {
     `• الحدث: ${safeAction}${safeWorkspace}`,
     `• التكرار: ${params.count} مرات خلال ${windowMinutes} دقائق`,
     `• عنوان IP: ${safeIp}`,
-    `• الوقت: ${new Date().toISOString()}`,
+    `• الوقت: ${getCairoReadableTimestamp()}`,
   ].join('\n');
 
   try {
@@ -125,7 +126,7 @@ export async function logSecurityEvent(params: {
       details: redactSensitiveText(params.details),
       severity,
       ipAddress: ip,
-      timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
+      timestamp: getCairoTimestampString(),
     });
   } catch (err) {
     console.error('Failed to persist security audit log:', err instanceof Error ? err.message : 'unknown error');
@@ -164,9 +165,43 @@ export function buildAllowedOrigins(): Set<string> {
   return origins;
 }
 
+export function hasTrustedOrigin(req: Request, allowedOrigins: Set<string>): boolean {
+  const rawOrigin = req.headers.origin;
+  const rawReferer = req.headers.referer;
+  let candidateOrigin = rawOrigin;
+  if (!candidateOrigin && typeof rawReferer === 'string' && rawReferer.trim()) {
+    try {
+      candidateOrigin = new URL(rawReferer).origin;
+    } catch {
+      return false;
+    }
+  }
+  if (!candidateOrigin) return false;
+
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const rawHost =
+    (typeof forwardedHost === 'string' ? forwardedHost.split(',')[0]?.trim() : undefined) ||
+    req.get('host');
+
+  let isSameHost = false;
+  if (rawHost) {
+    try {
+      const parsedOrigin = new URL(candidateOrigin);
+      if (process.env['NODE_ENV'] !== 'production' || parsedOrigin.protocol === 'https:') {
+        isSameHost = parsedOrigin.host.toLowerCase() === rawHost.toLowerCase();
+      }
+    } catch {
+      isSameHost = false;
+    }
+  }
+
+  return isSameHost || allowedOrigins.has(candidateOrigin);
+}
+
 /**
  * Defense-in-depth Origin/CSRF guard on state-changing API requests.
- * Rejects cross-origin browser mutations from untrusted origins.
+ * Rejects cross-origin browser mutations from untrusted origins and requires
+ * custom header verification on cookie-authenticated mutations.
  */
 export function enforceSameOriginForMutations(allowedOrigins: Set<string>) {
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -174,28 +209,47 @@ export function enforceSameOriginForMutations(allowedOrigins: Set<string>) {
       next();
       return;
     }
+
     const origin = req.headers.origin;
+    const hasBearerAuth = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    const hasSessionCookie = typeof req.headers.cookie === 'string' && req.headers.cookie.includes('csz_session=');
+    const hasXRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+
+    if (hasSessionCookie && !hasBearerAuth) {
+      const originValid = hasTrustedOrigin(req, allowedOrigins);
+      if (!originValid && !hasXRequestedWith) {
+        void logSecurityEvent({
+          userName: 'غير معروف',
+          action: 'رفض طلب خارجي (CSRF)',
+          details: `تم رفض طلب ${req.method} ${req.path} بالكوكي دون مصدر موثوق أو ترويسة التحقق`,
+          severity: 'warning',
+          ipAddress: getClientIp(req),
+        });
+        res.status(403).json({ error: 'تم رفض الطلب: فشل التحقق من مصدر الجلسة.' });
+        return;
+      }
+      if (origin && !hasTrustedOrigin(req, allowedOrigins)) {
+        void logSecurityEvent({
+          userName: 'غير معروف',
+          action: 'رفض طلب خارجي (CSRF)',
+          details: `تم رفض طلب ${req.method} ${req.path} من مصدر غير مصرح به`,
+          severity: 'warning',
+          ipAddress: getClientIp(req),
+        });
+        res.status(403).json({ error: 'تم رفض الطلب: مصدر غير مصرح به.' });
+        return;
+      }
+      next();
+      return;
+    }
+
     if (!origin) {
       // Non-browser API clients / same-origin fetch without Origin header still require Bearer JWT
       next();
       return;
     }
-    const requestHost = req.get('host');
-    const isSameHost =
-      requestHost &&
-      (() => {
-        try {
-          const parsedOrigin = new URL(origin);
-          if (process.env['NODE_ENV'] === 'production' && parsedOrigin.protocol !== 'https:') {
-            return false;
-          }
-          return parsedOrigin.host === requestHost;
-        } catch {
-          return false;
-        }
-      })();
 
-    if (isSameHost || allowedOrigins.has(origin)) {
+    if (hasTrustedOrigin(req, allowedOrigins)) {
       next();
       return;
     }
