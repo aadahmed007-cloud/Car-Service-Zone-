@@ -798,6 +798,7 @@ export const SettingsView: React.FC = () => {
                           onClick={() => handleEditAccount(acc)}
                           className="p-1.5 bg-slate-800 hover:bg-slate-700 text-blue-400 rounded-lg cursor-pointer"
                           title="تعديل أو تغيير كلمة المرور"
+                          aria-label="تعديل أو تغيير كلمة المرور"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -815,6 +816,7 @@ export const SettingsView: React.FC = () => {
                             }}
                             className="p-1.5 bg-slate-800 hover:bg-slate-700 text-red-400 rounded-lg cursor-pointer"
                             title="حذف الحساب"
+                            aria-label="حذف الحساب"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -999,6 +1001,7 @@ export const SettingsView: React.FC = () => {
                         }}
                         className="p-1 bg-slate-850 hover:bg-slate-800 text-blue-400 rounded-lg cursor-pointer"
                         title="تعديل"
+                        aria-label="تعديل الفني أو الموظف"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
@@ -1014,6 +1017,7 @@ export const SettingsView: React.FC = () => {
                         }}
                         className="p-1 bg-slate-850 hover:bg-slate-800 text-red-400 rounded-lg cursor-pointer"
                         title="حذف"
+                        aria-label="حذف الفني أو الموظف"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1661,6 +1665,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setConfirmModal({ isOpen: false, title: '', description: '', actionType: null })}
+                aria-label="إغلاق النافذة"
                 className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />

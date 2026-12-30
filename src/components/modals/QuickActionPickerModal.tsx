@@ -132,6 +132,7 @@ export const QuickActionPickerModal: React.FC<QuickActionPickerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="إغلاق النافذة"
             className="p-1 text-slate-400 hover:text-white cursor-pointer"
           >
             <X className="w-5 h-5" />

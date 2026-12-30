@@ -81,6 +81,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </div>
           <button 
             onClick={onClose} 
+            aria-label="إغلاق النافذة"
             className="p-1 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />

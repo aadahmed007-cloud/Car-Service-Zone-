@@ -916,6 +916,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                       type="button"
                       onClick={handleCopyInvoiceText}
                       title="نسخ نص الفاتورة"
+                      aria-label="نسخ نص الفاتورة"
                       className="p-3.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-2xl cursor-pointer"
                     >
                       <Copy className="w-4 h-4" />
@@ -1128,6 +1129,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                             type="button"
                             onClick={(e) => handleDeleteInvoiceClick(e, inv)}
                             title="حذف الفاتورة"
+                            aria-label="حذف الفاتورة"
                             className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1138,6 +1140,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
                             type="button"
                             onClick={(e) => openCancelModal(e, inv)}
                             title="إلغاء الفاتورة مع قيد عكسي"
+                            aria-label="إلغاء الفاتورة مع قيد عكسي"
                             className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
                           >
                             <Ban className="w-3.5 h-3.5" />
@@ -1248,6 +1251,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsReturnModalOpen(false)}
+                aria-label="إغلاق النافذة"
                 className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1476,6 +1480,7 @@ export const InvoicesPaymentsView: React.FC<InvoicesPaymentsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCancelTargetInvoice(null)}
+                aria-label="إغلاق النافذة"
                 className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />

@@ -25,6 +25,7 @@ import {
   workspaces,
 } from './schema.ts';
 import type { AppUserRole } from '../server/validation.ts';
+import { roundMoney } from '../utils/money.ts';
 
 export interface PaginationMeta {
   page: number;
@@ -56,9 +57,7 @@ export function recalculateStockStatus(
   return 'in_stock';
 }
 
-export function roundMoney(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
+export { roundMoney };
 
 /**
  * Atomically increments a per-workspace sequential counter inside an active transaction.

@@ -74,6 +74,7 @@ export const NewExpenseModal: React.FC<NewExpenseModalProps> = ({ isOpen, onClos
               setErrorMsg(null);
               onClose();
             }}
+            aria-label="إغلاق النافذة"
             className="p-1 text-slate-400 hover:text-white"
           >
             <X className="w-5 h-5" />

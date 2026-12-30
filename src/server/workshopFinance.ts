@@ -15,6 +15,7 @@ import {
 } from '../db/schema.ts';
 import { recalculateStockStatus, roundMoney } from '../db/queries.ts';
 import { getCairoDateString, getCairoTimestampString } from '../utils/dateTime.ts';
+import { fromPiasters, percentOfMoney, toPiasters } from '../utils/money.ts';
 import type { ExpenseCategory, InvoiceStatus, PaymentMethod, WorkOrderPart, WorkOrderService } from '../types/index.ts';
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -64,12 +65,20 @@ export async function computeInvoiceValuesWithExecutor(
     .from(workshopSettings)
     .where(eq(workshopSettings.workspaceId, workspaceId))
     .limit(1);
-  const vatRate = settingsRow ? Math.max(0, Math.min(100, settingsRow.vatPercentage)) : 14;
-  const safeSubtotal = roundMoney(Math.max(0, subtotal));
-  const safeDiscount = roundMoney(Math.max(0, Math.min(requestedDiscount, safeSubtotal)));
-  const taxable = roundMoney(safeSubtotal - safeDiscount);
-  const taxAmount = roundMoney(taxable * (vatRate / 100));
-  const totalAmount = roundMoney(taxable + taxAmount);
+  const rawVatRate = settingsRow ? settingsRow.vatPercentage : 14;
+  const vatRate = Number.isFinite(rawVatRate) ? Math.max(0, Math.min(100, rawVatRate)) : 14;
+  const rawSubtotalPiasters = toPiasters(subtotal);
+  const safeSubtotalPiasters = Number.isFinite(rawSubtotalPiasters) ? Math.max(0, rawSubtotalPiasters) : 0;
+  const rawDiscountPiasters = toPiasters(requestedDiscount);
+  const safeDiscountPiasters = Number.isFinite(rawDiscountPiasters)
+    ? Math.max(0, Math.min(rawDiscountPiasters, safeSubtotalPiasters))
+    : 0;
+  const taxablePiasters = safeSubtotalPiasters - safeDiscountPiasters;
+  const safeSubtotal = fromPiasters(safeSubtotalPiasters);
+  const safeDiscount = fromPiasters(safeDiscountPiasters);
+  const taxable = fromPiasters(taxablePiasters);
+  const taxAmount = percentOfMoney(taxable, vatRate);
+  const totalAmount = fromPiasters(taxablePiasters + toPiasters(taxAmount));
   return { subtotal: safeSubtotal, discount: safeDiscount, taxAmount, totalAmount };
 }
 

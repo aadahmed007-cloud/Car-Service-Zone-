@@ -242,6 +242,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 type="button"
                 onClick={clearAndCloseSearch}
                 title="مسح البحث"
+                aria-label="مسح البحث"
                 className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -395,6 +396,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={onOpenNewCustomer}
               className="flex items-center justify-center w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700/60 transition-all cursor-pointer"
               title="إضافة عميل جديد"
+              aria-label="إضافة عميل جديد"
             >
               <UserPlus className="w-4 h-4" />
             </button>
@@ -406,6 +408,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={onOpenNewSupplier}
               className="flex items-center justify-center w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700/60 transition-all cursor-pointer"
               title="إضافة مورد جديد"
+              aria-label="إضافة مورد جديد"
             >
               <Truck className="w-4 h-4" />
             </button>
@@ -419,6 +422,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => setShowQuickActions((prev) => !prev)}
                 className="flex items-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-3 py-2 rounded-xl shadow-lg shadow-orange-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
                 title="اختصارات سريعة"
+                aria-label="اختصارات سريعة"
               >
                 <Zap className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">إجراء سريع</span>
@@ -515,6 +519,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             onClick={toggleTheme}
             className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 transition-colors cursor-pointer"
             title={themeMode === 'dark' ? 'التحول للوضع المضيء' : 'التحول للوضع المظلم'}
+            aria-label={themeMode === 'dark' ? 'التحول للوضع المضيء' : 'التحول للوضع المظلم'}
           >
             {themeMode === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-400" />}
           </button>
@@ -527,6 +532,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 setShowNotifications(!showNotifications);
                 if (!showNotifications) markAllNotificationsRead();
               }}
+              aria-label={unreadCount > 0 ? `الإشعارات والتنبيهات (${unreadCount} غير مقروء)` : 'الإشعارات والتنبيهات'}
               className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 relative transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4" />
@@ -591,6 +597,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => void signOutUser()}
               className="p-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-red-500/40 hover:text-red-400 text-slate-400 transition-colors cursor-pointer"
               title="تسجيل الخروج"
+              aria-label="تسجيل الخروج"
             >
               <LogOut className="w-4 h-4" />
             </button>

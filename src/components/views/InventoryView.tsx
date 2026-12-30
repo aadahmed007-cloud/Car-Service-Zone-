@@ -380,6 +380,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ onOpenNewPart, onO
                         <button
                           onClick={() => setAdjustingPart(part)}
                           title="تعديل الرصيد والحركة"
+                          aria-label="تعديل الرصيد والحركة"
                           className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 cursor-pointer"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
@@ -387,6 +388,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ onOpenNewPart, onO
                         <button
                           onClick={() => handleDeletePartClick(part)}
                           title="حذف الصنف"
+                          aria-label="حذف الصنف"
                           className="p-1.5 rounded-lg bg-slate-900 hover:bg-red-500/20 text-red-400 cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

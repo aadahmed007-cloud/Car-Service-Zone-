@@ -19,7 +19,7 @@
 
 1. تثبيت الاعتمادات:
    ```bash
-   npm install
+   bun install
    ```
 
 2. إعداد متغيرات البيئة (انسخ `.env.example` إلى `.env` ولا ترفع `.env` إلى Git):
@@ -32,17 +32,18 @@
 
 3. تطبيق هجرات قاعدة البيانات (Drizzle Migrations):
    ```bash
-   npx drizzle-kit migrate --config=src/db/drizzle.config.ts
+   bunx drizzle-kit migrate --config=src/db/drizzle.config.ts
    ```
 
 ## أوامر التشغيل والبناء
 
 | الأمر | الوصف |
 | :--- | :--- |
-| `npm run dev` | تشغيل الخادم والواجهة في وضع التطوير على المنفذ `3000` |
-| `npm run build` | بناء حزمة الإنتاج للواجهة داخل `dist/` |
-| `npm start` | تشغيل خادم الإنتاج (`tsx server.ts`) |
-| `npm run lint` | فحص أنواع TypeScript (`tsc --noEmit`) |
-| `npm run test:backup:unit` | تشغيل اختبارات التحقق للنسخ الاحتياطي (بدون قاعدة بيانات) |
-| `npm run test:backup` | تشغيل اختبارات التكامل الكاملة على قاعدة بيانات اختبار معزولة (`TEST_DATABASE_URL`) |
-| `npm run dist:win` | بناء نسخة Windows التنفيذية عبر Electron Builder |
+| `bun run dev` | تشغيل الخادم والواجهة في وضع التطوير على المنفذ `3000` |
+| `bun run build` | بناء حزمة الإنتاج للواجهة داخل `dist/` |
+| `bun run start` | تشغيل خادم الإنتاج (`tsx server.ts`) |
+| `bun run lint` | فحص أنواع TypeScript (`tsc --noEmit`) |
+| `bun run test:finance` | تشغيل اختبارات النزاهة المالية (بدون قاعدة بيانات) |
+| `bun run test:backup:unit` | تشغيل اختبارات التحقق للنسخ الاحتياطي (بدون قاعدة بيانات) |
+| `bun run test:backup` | تشغيل اختبارات التكامل الكاملة على قاعدة بيانات اختبار معزولة (`TEST_DATABASE_URL`) |
+| `bun run dist:win` | بناء نسخة Windows التنفيذية عبر Electron Builder |

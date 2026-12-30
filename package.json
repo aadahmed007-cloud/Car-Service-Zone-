@@ -13,11 +13,11 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
-    "test:finance": "tsx tests/finance/run-integrity-tests.ts",
+    "test:finance": "tsx tests/finance/run-money-unit-tests.ts && tsx tests/finance/run-integrity-tests.ts",
     "test:backup:unit": "tsx tests/backup/run-validation-unit-tests.ts",
     "test:backup": "tsx tests/backup/run-backup-tests.ts",
     "electron:start": "electron .",
-    "dist:win": "npm run build && electron-builder --win nsis portable --publish never"
+    "dist:win": "bun run build && electron-builder --win nsis portable --publish never"
   },
   "dependencies": {
     "cors": "^2.8.6",
@@ -47,6 +47,8 @@
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.4",
     "drizzle-kit": "^0.31.11",
     "electron": "^43.2.0",

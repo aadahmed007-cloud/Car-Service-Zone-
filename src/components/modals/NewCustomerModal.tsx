@@ -33,7 +33,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({ isOpen, onCl
           <h3 className="text-base font-extrabold text-white flex items-center gap-2">
             <UserPlus className="w-5 h-5 text-orange-400" /> إضافة عميل جديد
           </h3>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button onClick={onClose} aria-label="إغلاق النافذة" className="p-1 text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
           </button>
         </div>

@@ -22,15 +22,11 @@ function formatSafeErrorMessage(error: unknown): string {
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  declare props: Readonly<ErrorBoundaryProps>;
   state: ErrorBoundaryState = {
     hasError: false,
     errorMessage: '',
     showDetails: false,
   };
-  declare setState: (
-    state: Partial<ErrorBoundaryState> | ((prevState: Readonly<ErrorBoundaryState>) => Partial<ErrorBoundaryState>),
-  ) => void;
 
   constructor(props: ErrorBoundaryProps) {
     super(props);

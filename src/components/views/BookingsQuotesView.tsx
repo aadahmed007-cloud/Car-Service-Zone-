@@ -446,6 +446,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
                           type="button"
                           onClick={() => void handleCancelBooking(booking)}
                           title="إلغاء الحجز"
+                          aria-label="إلغاء الحجز"
                           className="p-2 rounded-xl bg-slate-900 hover:bg-amber-500/15 text-slate-400 hover:text-amber-400 border border-slate-800 cursor-pointer transition-colors"
                         >
                           <XCircle className="w-4 h-4" />
@@ -455,6 +456,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
                         type="button"
                         onClick={() => void handleDeleteBooking(booking)}
                         title="حذف السجل"
+                        aria-label="حذف السجل"
                         className="p-2 rounded-xl bg-slate-900 hover:bg-red-500/15 text-slate-400 hover:text-red-400 border border-slate-800 cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -479,6 +481,7 @@ export const BookingsQuotesView: React.FC<BookingsQuotesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
+                aria-label="إغلاق النافذة"
                 className="p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />

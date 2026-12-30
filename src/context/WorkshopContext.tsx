@@ -39,242 +39,25 @@ import type {
 import { auth, authFetch, completeGoogleRedirect, logOut } from '../lib/firebase';
 import { isCookieSessionActive, setCookieSessionActive } from '../lib/authSession';
 import { getCairoDateString, getCairoFilenameTimestamp } from '../utils/dateTime';
+import { DEFAULT_PAGINATION, DEFAULT_SETTINGS } from './workshop/defaults';
+import { isBootstrapPayload, parseApiError } from './workshop/apiHelpers';
+import type {
+  ApiResponsePayload,
+  BootstrapPayload,
+  NewWorkOrderInput,
+  NewWorkOrderPartInput,
+  NewWorkOrderServiceInput,
+  WorkshopContextType,
+} from './workshop/types';
 
-const DEFAULT_PAGINATION: PaginationMeta = {
-  page: 1,
-  limit: 50,
-  total: 0,
-  totalPages: 1,
-};
-
-const DEFAULT_SETTINGS: WorkshopSettings = {
-  name: 'Car Service Zone',
-  tagline: 'مركز صيانة سيارات معتمد',
-  phone: '',
-  email: '',
-  address: '',
-  vatNumber: '',
-  vatPercentage: 14,
-  currency: 'ج.م',
-  invoicePrefix: 'INV-2026-',
-  workOrderPrefix: 'JC-2026-',
-  footerNote: 'شكراً لتعاملكم معنا',
-  logoUrl: '',
-};
-
-interface WorkshopContextType {
-  // Auth & User
-  authUser: AuthUserProfile | null;
-  isAuthLoading: boolean;
-  authError: string | null;
-  needsOwnerSetup: boolean;
-  setupProtected: boolean;
-  signInWithUsername: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  setupOwnerAccount: (username: string, password: string, displayName?: string, setupToken?: string) => Promise<{ ok: boolean; error?: string }>;
-  resetOwnerAccount: (username: string, newPassword: string, setupToken: string) => Promise<{ ok: boolean; error?: string }>;
-  signOutUser: () => Promise<void>;
-  toastError: string | null;
-  clearToastError: () => void;
-  refreshData: () => Promise<void>;
-
-  // Owner Login Accounts
-  appAccounts: AppAccount[];
-  loadAppAccounts: () => Promise<void>;
-  createAppAccount: (data: { username: string; password: string; displayName: string; role: UserRole; isActive: boolean }) => Promise<{ ok: boolean; error?: string }>;
-  updateAppAccount: (id: number, data: { username?: string; displayName?: string; role?: UserRole; isActive?: boolean; newPassword?: string }) => Promise<{ ok: boolean; error?: string }>;
-  deleteAppAccount: (id: number) => Promise<{ ok: boolean; error?: string }>;
-
-  // Roles & UI
-  currentRole: UserRole;
-  activeUserName: string;
-  themeMode: 'dark' | 'light';
-  toggleTheme: () => void;
-
-  // Settings
-  settings: WorkshopSettings;
-  updateSettings: (newSettings: Partial<WorkshopSettings>) => void;
-  uploadLogo: (dataUrl: string) => Promise<{ ok: boolean; logoUrl?: string; error?: string }>;
-
-  // Entities
-  customers: Customer[];
-  vehicles: Vehicle[];
-  workOrders: WorkOrder[];
-  parts: Part[];
-  suppliers: Supplier[];
-  purchaseOrders: PurchaseOrder[];
-  invoices: Invoice[];
-  invoicesPagination: PaginationMeta;
-  loadInvoicesPage: (page: number, options?: { status?: 'all' | 'paid' | 'pending' | 'cancelled'; q?: string }) => Promise<void>;
-  fetchInvoiceById: (id: string) => Promise<Invoice | null>;
-  payments: Payment[];
-  expenses: Expense[];
-  cashBoxes: CashBox[];
-  cashBoxTransfers: CashBoxTransfer[];
-  shiftClosures: ShiftClosure[];
-  serviceBookings: ServiceBooking[];
-  supplierPayments: SupplierPayment[];
-  invoiceReturns: InvoiceReturn[];
-  notifications: NotificationItem[];
-  activityLogs: ActivityLog[];
-  activityLogsPagination: PaginationMeta;
-  loadActivityLogsPage: (page: number) => Promise<void>;
-  securityAlertCount: number;
-  reportsInvoices: Invoice[];
-  reportsPayments: Payment[];
-  reportsExpenses: Expense[];
-  reportsInvoiceReturns: InvoiceReturn[];
-  ensureReportsData: () => Promise<void>;
-  isLoadingReportsData: boolean;
-
-  // Work Order Actions
-  addWorkOrder: (order: Omit<WorkOrder, 'id' | 'laborTotal' | 'partsTotal' | 'finalCost' | 'createdBy'> | any) => Promise<WorkOrder | null>;
-  updateWorkOrder: (id: string, updates: Partial<WorkOrder>) => void;
-  updateWorkOrderStatus: (id: string, status: WorkOrderStatus) => void;
-  addServiceToWorkOrder: (workOrderId: string, service: Omit<WorkOrderService, 'id'>) => void;
-  removeServiceFromWorkOrder: (workOrderId: string, serviceId: string) => void;
-  addPartToWorkOrder: (workOrderId: string, partId: string, qty: number) => void;
-  removePartFromWorkOrder: (workOrderId: string, workOrderPartId: string) => void;
-  convertWorkOrderToInvoice: (workOrderId: string, discount?: number) => Promise<Invoice | null>;
-  deleteWorkOrder: (id: string) => Promise<boolean>;
-
-  // Bookings & Quotes Actions
-  addServiceBooking: (booking: {
-    kind: BookingKind;
-    customerId: string;
-    vehicleId: string;
-    scheduledDate: string;
-    scheduledTime?: string;
-    requestedServices: string;
-    estimatedCost?: number;
-    notes?: string;
-  }) => Promise<ServiceBooking | null>;
-  updateServiceBooking: (id: string, updates: Partial<ServiceBooking>) => Promise<ServiceBooking | null>;
-  convertBookingToWorkOrder: (id: string) => Promise<{ booking: ServiceBooking; workOrder: WorkOrder } | null>;
-  deleteServiceBooking: (id: string) => Promise<boolean>;
-
-  // Customer & Vehicle Actions
-  addCustomer: (cust: Omit<Customer, 'id' | 'createdAt'>) => Promise<Customer | null>;
-  updateCustomer: (id: string, updates: Partial<Customer>) => void;
-  deleteCustomer: (id: string) => void;
-  addVehicle: (veh: Omit<Vehicle, 'id'>) => Promise<Vehicle | null>;
-  updateVehicle: (id: string, updates: Partial<Vehicle>) => void;
-  deleteVehicle: (id: string) => void;
-
-  // Inventory Actions
-  addPart: (part: Omit<Part, 'id' | 'status'>) => void;
-  updatePart: (id: string, updates: Partial<Part>) => void;
-  deletePart: (id: string) => void;
-  adjustPartStock: (id: string, newQty: number, reason: string) => void;
-
-  // Supplier & PO Actions
-  addSupplier: (supplier: Omit<Supplier, 'id' | 'totalOrders'>) => void;
-  deleteSupplier: (id: string) => void;
-  addPurchaseOrder: (po: Omit<PurchaseOrder, 'id' | 'status'>) => void;
-  receivePurchaseOrder: (poId: string) => void;
-  recordSupplierPayment: (payload: {
-    supplierId: string;
-    purchaseOrderId?: string;
-    amount: number;
-    paymentMethod: PaymentMethod;
-    cashBox: string;
-    paymentDate?: string;
-    notes?: string;
-  }) => Promise<SupplierPayment | null>;
-  deleteSupplierPayment: (id: string) => Promise<boolean>;
-
-  // Invoices & Payments
-  updateInvoiceDiscount: (invoiceId: string, discount: number) => Promise<boolean>;
-  recordPayment: (invoiceId: string, amount: number, method: PaymentMethod, cashBoxName: string) => Promise<boolean>;
-  createInvoiceReturn: (
-    invoiceId: string,
-    payload: {
-      reason: string;
-      returnDate?: string;
-      restockParts: boolean;
-      returnedParts: Array<{ partId: string; quantity: number }>;
-      serviceCreditAmount: number;
-      refundCashBox?: string;
-    },
-  ) => Promise<{ invoice: Invoice; invoiceReturn: InvoiceReturn } | null>;
-  cancelInvoice: (id: string, reason: string) => Promise<boolean>;
-  deleteInvoice: (id: string) => Promise<boolean>;
-
-  // Expenses & Cash Boxes
-  addExpense: (expense: Omit<Expense, 'id' | 'paidBy'>) => Promise<boolean>;
-  deleteExpense: (id: string) => void;
-  transferBetweenCashBoxes: (
-    fromCashBox: string,
-    toCashBox: string,
-    amount: number,
-    transferDate: string,
-    notes?: string,
-  ) => Promise<boolean>;
-  closeDailyShift: (
-    cashBox: string,
-    shiftDate: string,
-    countedBalance: number,
-    notes?: string,
-  ) => Promise<ShiftClosure | null>;
-
-  // Users / Technicians
-  users: User[];
-  addUser: (user: Omit<User, 'id'>) => void;
-  updateUser: (id: string, updates: Partial<User>) => void;
-  deleteUser: (id: string) => void;
-
-  // Notifications & Backup
-  markAllNotificationsRead: () => void;
-  clearAllDemoData: () => Promise<boolean>;
-  exportDatabase: () => Promise<boolean>;
-  exportFullBackup: () => Promise<{
-    ok: boolean;
-    backup?: BackupV2Document;
-    notes?: string[];
-    error?: string;
-  }>;
-  previewBackup: (jsonData: unknown) => Promise<{
-    ok: boolean;
-    preview?: BackupPreviewResult;
-    error?: string;
-  }>;
-  createPreRestoreBackup: () => Promise<{
-    ok: boolean;
-    snapshot?: PreRestoreSnapshotResponse;
-    error?: string;
-  }>;
-  restoreBackup: (params: {
-    backup: unknown;
-    mode: BackupRestoreMode;
-    preRestoreToken?: string;
-    confirmReplace?: boolean;
-    confirmationPhrase?: string;
-  }) => Promise<{
-    ok: boolean;
-    result?: BackupRestoreResult;
-    error?: string;
-    code?: string;
-    requiresNewPreRestoreBackup?: boolean;
-    statusCode?: number;
-  }>;
-  importDatabase: (jsonData: unknown) => Promise<{ ok: boolean; error?: string }>;
-}
+export type {
+  BootstrapPayload,
+  NewWorkOrderInput,
+  NewWorkOrderPartInput,
+  NewWorkOrderServiceInput,
+} from './workshop/types';
 
 const WorkshopContext = createContext<WorkshopContextType | undefined>(undefined);
-
-async function parseApiError(res: Response): Promise<string> {
-  try {
-    const body = await res.json();
-    if (body && typeof body.error === 'string' && body.error.trim()) {
-      return body.error;
-    }
-  } catch {
-    // ignore non-json error body
-  }
-  if (res.status === 401) return 'انتهت جلسة الدخول. يرجى إعادة تسجيل الدخول.';
-  if (res.status === 403) return 'ليس لديك صلاحية تنفيذ هذا الإجراء.';
-  if (res.status === 429) return 'تم تجاوز عدد الطلبات المسموح به. يرجى الانتظار قليلاً.';
-  return 'حدث خطأ أثناء الاتصال بالخادم. يرجى المحاولة مرة أخرى.';
-}
 
 export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
@@ -382,7 +165,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setUsers([]);
   }, []);
 
-  const applyBootstrapPayload = useCallback((payload: any) => {
+  const applyBootstrapPayload = useCallback((payload: BootstrapPayload) => {
     setAuthUser(payload.user);
     const d = payload.data;
     setSettings(d.settings || DEFAULT_SETTINGS);
@@ -436,8 +219,8 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const msg = await parseApiError(res);
       throw new Error(msg);
     }
-    const payload = await res.json();
-    if (!payload || !payload.user || !payload.data) {
+    const payload: unknown = await res.json();
+    if (!isBootstrapPayload(payload)) {
       throw new Error('استجابة غير صالحة من الخادم. يرجى المحاولة مرة أخرى.');
     }
     applyBootstrapPayload(payload);
@@ -834,14 +617,14 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const requestJson = useCallback(
-    async (url: string, init: RequestInit = {}): Promise<any | null> => {
+    async (url: string, init: RequestInit = {}): Promise<ApiResponsePayload | null> => {
       try {
         const res = await authFetch(url, init);
         if (!res.ok) {
           showError(await parseApiError(res));
           return null;
         }
-        return await res.json();
+        return (await res.json()) as ApiResponsePayload;
       } catch {
         showError('تعذّر الاتصال بالخادم. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
         return null;
@@ -960,7 +743,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   // ---- Work Orders ----
-  const addWorkOrder = async (orderData: any): Promise<WorkOrder | null> => {
+  const addWorkOrder = async (orderData: NewWorkOrderInput): Promise<WorkOrder | null> => {
     const payload = {
       vehicleId: orderData.vehicleId,
       customerId: orderData.customerId,
@@ -974,7 +757,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       estimatedCompletionDate: orderData.estimatedCompletionDate || undefined,
       estimatedCost: Number(orderData.estimatedCost) || 0,
       services: Array.isArray(orderData.services)
-        ? orderData.services.map((s: any) => ({
+        ? orderData.services.map((s) => ({
             serviceId: s.serviceId || 'srv-custom',
             serviceName: s.serviceName,
             cost: Number(s.cost) || 0,
@@ -984,7 +767,7 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }))
         : [],
       parts: Array.isArray(orderData.parts)
-        ? orderData.parts.map((p: any) => ({
+        ? orderData.parts.map((p) => ({
             partId: p.partId,
             quantity: Number(p.quantity) || 1,
           }))
@@ -994,10 +777,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    if (res?.workOrder) {
-      setWorkOrders((prev) => [res.workOrder, ...prev]);
+    const createdWorkOrder = res?.workOrder;
+    if (createdWorkOrder) {
+      setWorkOrders((prev) => [createdWorkOrder, ...prev]);
       void refreshData();
-      return res.workOrder;
+      return createdWorkOrder;
     }
     return null;
   };
@@ -1018,8 +802,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === id ? res.workOrder : wo)));
+      const updatedWorkOrder = res?.workOrder;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === id ? updatedWorkOrder : wo)));
       }
     })();
   };
@@ -1030,10 +815,11 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === id ? res.workOrder : wo)));
+      const updatedWorkOrder = res?.workOrder;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === id ? updatedWorkOrder : wo)));
         if (status === 'ready' || status === 'delivered') {
-          if (!res.workOrder.invoiceId && res.workOrder.finalCost > 0) {
+          if (!updatedWorkOrder.invoiceId && updatedWorkOrder.finalCost > 0) {
             await convertWorkOrderToInvoice(id);
           }
         }
@@ -1055,10 +841,12 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           status: service.status || 'pending',
         }),
       });
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
-        if (res.invoice) {
-          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+      const updatedWorkOrder = res?.workOrder;
+      const updatedInvoice = res?.invoice;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? updatedWorkOrder : wo)));
+        if (updatedInvoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === updatedInvoice.id ? updatedInvoice : inv)));
           setReportsDataset((prev) => ({ ...prev, loaded: false }));
         }
         void refreshData();
@@ -1072,10 +860,12 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         `/api/work-orders/${encodeURIComponent(workOrderId)}/services/${encodeURIComponent(serviceId)}`,
         { method: 'DELETE' },
       );
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
-        if (res.invoice) {
-          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+      const updatedWorkOrder = res?.workOrder;
+      const updatedInvoice = res?.invoice;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? updatedWorkOrder : wo)));
+        if (updatedInvoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === updatedInvoice.id ? updatedInvoice : inv)));
           setReportsDataset((prev) => ({ ...prev, loaded: false }));
         }
         void refreshData();
@@ -1089,13 +879,16 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'POST',
         body: JSON.stringify({ partId, quantity: Number(qty) || 1 }),
       });
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
-        if (res.part) {
-          setParts((prev) => prev.map((p) => (p.id === partId ? res.part : p)));
+      const updatedWorkOrder = res?.workOrder;
+      const updatedPart = res?.part;
+      const updatedInvoice = res?.invoice;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? updatedWorkOrder : wo)));
+        if (updatedPart) {
+          setParts((prev) => prev.map((p) => (p.id === partId ? updatedPart : p)));
         }
-        if (res.invoice) {
-          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+        if (updatedInvoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === updatedInvoice.id ? updatedInvoice : inv)));
           setReportsDataset((prev) => ({ ...prev, loaded: false }));
         }
         void refreshData();
@@ -1109,13 +902,16 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         `/api/work-orders/${encodeURIComponent(workOrderId)}/parts/${encodeURIComponent(workOrderPartId)}`,
         { method: 'DELETE' },
       );
-      if (res?.workOrder) {
-        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? res.workOrder : wo)));
-        if (res.part) {
-          setParts((prev) => prev.map((p) => (p.id === res.part.id ? res.part : p)));
+      const updatedWorkOrder = res?.workOrder;
+      const updatedPart = res?.part;
+      const updatedInvoice = res?.invoice;
+      if (updatedWorkOrder) {
+        setWorkOrders((prev) => prev.map((wo) => (wo.id === workOrderId ? updatedWorkOrder : wo)));
+        if (updatedPart) {
+          setParts((prev) => prev.map((p) => (p.id === updatedPart.id ? updatedPart : p)));
         }
-        if (res.invoice) {
-          setInvoices((prev) => prev.map((inv) => (inv.id === res.invoice.id ? res.invoice : inv)));
+        if (updatedInvoice) {
+          setInvoices((prev) => prev.map((inv) => (inv.id === updatedInvoice.id ? updatedInvoice : inv)));
           setReportsDataset((prev) => ({ ...prev, loaded: false }));
         }
         void refreshData();
@@ -1182,9 +978,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: 'PUT',
       body: JSON.stringify(payload),
     });
-    if (res?.booking) {
-      setServiceBookings((prev) => prev.map((b) => (b.id === id ? (res.booking as ServiceBooking) : b)));
-      return res.booking as ServiceBooking;
+    const updatedBooking = res?.booking;
+    if (updatedBooking) {
+      setServiceBookings((prev) => prev.map((b) => (b.id === id ? updatedBooking : b)));
+      return updatedBooking;
     }
     return null;
   };
@@ -1237,8 +1034,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: 'PATCH',
       body: JSON.stringify({ discount: Number(discount) || 0 }),
     });
-    if (res?.invoice) {
-      setInvoices((prev) => prev.map((inv) => (inv.id === invoiceId ? res.invoice : inv)));
+    const updatedInvoice = res?.invoice;
+    if (updatedInvoice) {
+      setInvoices((prev) => prev.map((inv) => (inv.id === invoiceId ? updatedInvoice : inv)));
       setReportsDataset((prev) => ({ ...prev, loaded: false }));
       return true;
     }
@@ -1336,9 +1134,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         notes: custData.notes || undefined,
       }),
     });
-    if (res?.customer) {
-      setCustomers((prev) => [res.customer, ...prev]);
-      return res.customer as Customer;
+    const createdCustomer = res?.customer;
+    if (createdCustomer) {
+      setCustomers((prev) => [createdCustomer, ...prev]);
+      return createdCustomer;
     }
     return null;
   };
@@ -1386,9 +1185,10 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         currentMileage: Number(vehData.currentMileage) || 0,
       }),
     });
-    if (res?.vehicle) {
-      setVehicles((prev) => [res.vehicle, ...prev]);
-      return res.vehicle as Vehicle;
+    const createdVehicle = res?.vehicle;
+    if (createdVehicle) {
+      setVehicles((prev) => [createdVehicle, ...prev]);
+      return createdVehicle;
     }
     return null;
   };
@@ -1399,8 +1199,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'PUT',
         body: JSON.stringify(updates),
       });
-      if (res?.vehicle) {
-        setVehicles((prev) => prev.map((v) => (v.id === id ? res.vehicle : v)));
+      const updatedVehicle = res?.vehicle;
+      if (updatedVehicle) {
+        setVehicles((prev) => prev.map((v) => (v.id === id ? updatedVehicle : v)));
       }
     })();
   };
@@ -1433,8 +1234,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           supplierName: partData.supplierName || undefined,
         }),
       });
-      if (res?.part) {
-        setParts((prev) => [res.part, ...prev]);
+      const createdPart = res?.part;
+      if (createdPart) {
+        setParts((prev) => [createdPart, ...prev]);
       }
     })();
   };
@@ -1445,8 +1247,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'PUT',
         body: JSON.stringify(updates),
       });
-      if (res?.part) {
-        setParts((prev) => prev.map((p) => (p.id === id ? res.part : p)));
+      const updatedPart = res?.part;
+      if (updatedPart) {
+        setParts((prev) => prev.map((p) => (p.id === id ? updatedPart : p)));
       }
     })();
   };
@@ -1468,8 +1271,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'POST',
         body: JSON.stringify({ newQty: Number(newQty) || 0, reason }),
       });
-      if (res?.part) {
-        setParts((prev) => prev.map((p) => (p.id === id ? res.part : p)));
+      const updatedPart = res?.part;
+      if (updatedPart) {
+        setParts((prev) => prev.map((p) => (p.id === id ? updatedPart : p)));
       }
     })();
   };
@@ -1486,8 +1290,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           address: sData.address || undefined,
         }),
       });
-      if (res?.supplier) {
-        setSuppliers((prev) => [res.supplier, ...prev]);
+      const createdSupplier = res?.supplier;
+      if (createdSupplier) {
+        setSuppliers((prev) => [createdSupplier, ...prev]);
       }
     })();
   };
@@ -1662,8 +1467,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           isActive: userData.isActive,
         }),
       });
-      if (res?.user) {
-        setUsers((prev) => [...prev, res.user]);
+      const createdUser = res?.user;
+      if (createdUser) {
+        setUsers((prev) => [...prev, createdUser]);
       }
     })();
   };
@@ -1674,8 +1480,9 @@ export const WorkshopProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         method: 'PUT',
         body: JSON.stringify(updates),
       });
-      if (res?.user) {
-        setUsers((prev) => prev.map((u) => (u.id === id ? res.user : u)));
+      const updatedUser = res?.user;
+      if (updatedUser) {
+        setUsers((prev) => prev.map((u) => (u.id === id ? updatedUser : u)));
       }
     })();
   };

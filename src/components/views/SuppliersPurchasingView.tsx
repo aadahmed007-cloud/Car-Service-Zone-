@@ -749,6 +749,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
                           type="button"
                           onClick={() => handleDeleteSupplierClick(sup.id, sup.name)}
                           title="حذف المورد"
+                          aria-label="حذف المورد"
                           className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -881,6 +882,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
                             type="button"
                             onClick={() => handleDeleteSupplierPaymentClick(sp.id, sp.supplierName, sp.amount, sp.cashBox)}
                             title="إلغاء السند ورد المبلغ للخزينة"
+                            aria-label="إلغاء السند ورد المبلغ للخزينة"
                             className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -913,6 +915,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
               <button
                 type="button"
                 onClick={() => setIsPaymentModalOpen(false)}
+                aria-label="إغلاق النافذة"
                 className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1138,6 +1141,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
                 <button
                   type="button"
                   onClick={() => setStatementSupplierId(null)}
+                  aria-label="إغلاق النافذة"
                   className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -1259,6 +1263,7 @@ export const SuppliersPurchasingView: React.FC<SuppliersPurchasingViewProps> = (
         onClick={activeTab === 'suppliers' ? onOpenNewSupplier : onOpenNewPO}
         className="fixed bottom-20 left-6 z-40 bg-gradient-to-r from-orange-500 to-amber-500 text-white p-4 rounded-full shadow-lg shadow-orange-500/30 flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-all"
         title={activeTab === 'suppliers' ? 'إضافة مورد جديد' : 'إنشاء أمر شراء'}
+        aria-label={activeTab === 'suppliers' ? 'إضافة مورد جديد' : 'إنشاء أمر شراء'}
       >
         <Plus className="w-6 h-6" />
       </button>

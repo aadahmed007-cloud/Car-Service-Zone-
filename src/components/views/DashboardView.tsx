@@ -5,6 +5,7 @@ import {
   X, ShoppingCart, Printer
 } from 'lucide-react';
 import { useWorkshop } from '../../context/WorkshopContext';
+import type { Part } from '../../types';
 import {
   formatCairoArabicDate,
   getCairoDateOffsetString,
@@ -26,6 +27,12 @@ import {
   Bar,
   Cell
 } from 'recharts';
+
+type DashboardFilterPeriod = 'today' | 'week' | 'month' | 'all';
+
+function isDashboardFilterPeriod(value: string): value is DashboardFilterPeriod {
+  return value === 'today' || value === 'week' || value === 'month' || value === 'all';
+}
 
 interface DashboardViewProps {
   setActiveTab: (tab: string) => void;
@@ -60,10 +67,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [ensureReportsData]);
 
   // Suggestion 1: Dashboard filter period state
-  const [filterPeriod, setFilterPeriod] = React.useState<'today' | 'week' | 'month' | 'all'>('all');
+  const [filterPeriod, setFilterPeriod] = React.useState<DashboardFilterPeriod>('all');
 
   // Suggestion 2: Quick Automated Purchase Order states
-  const [selectedPartForQuickPO, setSelectedPartForQuickPO] = React.useState<any | null>(null);
+  const [selectedPartForQuickPO, setSelectedPartForQuickPO] = React.useState<Part | null>(null);
   const [quickPOQty, setQuickPOQty] = React.useState<number>(10);
   const [quickPOSupplierId, setQuickPOSupplierId] = React.useState<string>('');
   const [quickPOSuccess, setQuickPOSuccess] = React.useState<string | null>(null);
@@ -207,7 +214,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Pending parts label
   const pendingPartsNamesList = React.useMemo(() => {
-    return waitingPartsOrders.flatMap(w => w.requestedParts?.map(p => p.partName) || []).filter(Boolean);
+    return waitingPartsOrders.flatMap(w => w.parts?.map(p => p.partName) || []).filter(Boolean);
   }, [waitingPartsOrders]);
 
   const pendingPartsSummary = pendingPartsNamesList.length > 0 
@@ -313,7 +320,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Filter className="w-3.5 h-3.5 text-orange-400" />
             <select
               value={filterPeriod}
-              onChange={(e) => setFilterPeriod(e.target.value as any)}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (isDashboardFilterPeriod(value)) {
+                  setFilterPeriod(value);
+                }
+              }}
               className="bg-transparent border-none text-slate-200 text-xs font-bold focus:outline-none cursor-pointer pr-1"
             >
               <option value="all" className="bg-slate-900 text-slate-200">جميع الأوقات</option>
@@ -963,6 +975,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="bg-[#0F172A] border border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 text-xs text-slate-200 shadow-2xl relative">
             <button 
               onClick={() => setSelectedPartForQuickPO(null)}
+              aria-label="إغلاق النافذة"
               className="absolute top-4 left-4 p-1 text-slate-400 hover:text-white transition-colors"
             >
               <X className="w-5 h-5" />

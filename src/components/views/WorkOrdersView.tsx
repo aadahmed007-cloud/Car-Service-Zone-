@@ -741,6 +741,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       ) : (
                         <button
                           onClick={() => removeServiceFromWorkOrder(selectedOrder.id, s.id)}
+                          aria-label="حذف الخدمة"
                           className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -855,6 +856,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                       ) : (
                         <button
                           onClick={() => removePartFromWorkOrder(selectedOrder.id, p.id)}
+                          aria-label="حذف القطعة"
                           className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -911,6 +913,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                 onClick={() => handleCopyText(woWaMessage, 'تم نسخ رسالة حالة السيارة بنجاح.')}
                 className="p-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-2xl cursor-pointer"
                 title="نسخ رسالة الحالة"
+                aria-label="نسخ رسالة الحالة"
               >
                 <Copy className="w-4 h-4" />
               </button>
@@ -1302,6 +1305,7 @@ export const WorkOrdersView: React.FC<WorkOrdersViewProps> = ({
                     <button
                       onClick={(e) => handleDeleteWorkOrderClick(e, wo.id, wo.customerName, Boolean(woInvoice))}
                       title="حذف أمر الشغل"
+                      aria-label="حذف أمر الشغل"
                       className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

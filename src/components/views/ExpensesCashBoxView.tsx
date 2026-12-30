@@ -559,6 +559,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
                           type="button"
                           onClick={() => handleDeleteExpenseClick(exp.id, exp.description, exp.amount)}
                           title="حذف المصروف"
+                          aria-label="حذف المصروف"
                           className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -716,6 +717,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
                             type="button"
                             onClick={() => void handlePrintShiftReport(sc)}
                             title="طباعة محضر التقفيل A4"
+                            aria-label="طباعة محضر التقفيل A4"
                             className="p-1.5 text-slate-400 hover:text-orange-400 hover:bg-orange-500/10 rounded-lg transition-colors cursor-pointer"
                           >
                             <Printer className="w-4 h-4" />
@@ -742,6 +744,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
               <button
                 type="button"
                 onClick={() => setIsTransferOpen(false)}
+                aria-label="إغلاق النافذة"
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -865,6 +868,7 @@ export const ExpensesCashBoxView: React.FC<ExpensesCashBoxViewProps> = ({ onOpen
               <button
                 type="button"
                 onClick={() => setIsShiftModalOpen(false)}
+                aria-label="إغلاق النافذة"
                 className="text-slate-400 hover:text-white p-1 cursor-pointer"
               >
                 <X className="w-4 h-4" />

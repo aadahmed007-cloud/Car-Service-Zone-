@@ -38,5 +38,11 @@ jobs:
       - name: TypeScript typecheck
         run: bun run lint
 
+      - name: Financial integrity tests
+        run: bun run test:finance
+
+      - name: Backup validation unit tests
+        run: bun run test:backup:unit
+
       - name: Production web build
         run: bun run build

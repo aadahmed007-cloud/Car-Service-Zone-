@@ -63,7 +63,7 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
           <h3 className="text-base font-extrabold text-white flex items-center gap-2">
             <ShoppingCart className="w-5 h-5 text-orange-400" /> إنشاء أمر شراء للمورد
           </h3>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+          <button onClick={onClose} aria-label="إغلاق النافذة" className="p-1 text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -123,7 +123,7 @@ export const NewPOModal: React.FC<NewPOModalProps> = ({ isOpen, onClose }) => {
                     <span>{it.partName} ({it.quantity} قطعة)</span>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-emerald-400">{it.totalCost} {settings.currency}</span>
-                      <button onClick={() => handleRemoveItem(idx)} className="text-red-400">
+                      <button onClick={() => handleRemoveItem(idx)} aria-label="حذف الصنف" className="text-red-400">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>

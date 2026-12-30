@@ -429,6 +429,7 @@ export const NewWorkOrderModal: React.FC<NewWorkOrderModalProps> = ({ isOpen, on
           <button
             type="button"
             onClick={onClose}
+            aria-label="إغلاق النافذة"
             className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -816,6 +817,7 @@ export const NewWorkOrderModal: React.FC<NewWorkOrderModalProps> = ({ isOpen, on
                       <button
                         type="button"
                         onClick={() => setDraftServices((prev) => prev.filter((x) => x.tempId !== s.tempId))}
+                        aria-label="حذف الخدمة"
                         className="text-red-400 hover:text-red-300 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -879,6 +881,7 @@ export const NewWorkOrderModal: React.FC<NewWorkOrderModalProps> = ({ isOpen, on
                       <button
                         type="button"
                         onClick={() => setDraftParts((prev) => prev.filter((x) => x.partId !== p.partId))}
+                        aria-label="حذف القطعة"
                         className="text-red-400 hover:text-red-300 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

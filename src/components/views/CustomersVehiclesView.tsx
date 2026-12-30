@@ -753,6 +753,7 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
                     <button
                       onClick={(e) => handleDeleteVehicleClick(e, veh)}
                       title="حذف المركبة"
+                      aria-label="حذف المركبة"
                       className="p-1 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -870,6 +871,7 @@ export const CustomersVehiclesView: React.FC<CustomersVehiclesViewProps> = ({
         onClick={activeSubTab === 'customers' ? onOpenNewCustomer : onOpenNewVehicle}
         className="fixed bottom-20 left-6 z-40 bg-gradient-to-r from-orange-500 to-amber-500 text-white p-4 rounded-full shadow-lg shadow-orange-500/30 flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-all"
         title={activeSubTab === 'customers' ? 'إضافة عميل جديد' : 'إضافة مركبة'}
+        aria-label={activeSubTab === 'customers' ? 'إضافة عميل جديد' : 'إضافة مركبة'}
       >
         <Plus className="w-6 h-6" />
       </button>
