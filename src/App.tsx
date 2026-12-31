@@ -132,34 +132,32 @@ export const AppContent: React.FC = () => {
   };
 
   return (
-    <div className={`min-h-screen bg-[#020617] text-slate-100 flex flex-col font-cairo theme-${themeMode}`}>
+    <div className={`min-h-screen w-full max-w-full overflow-x-clip bg-[#020617] text-slate-100 flex flex-col font-cairo theme-${themeMode}`}>
       {/* Top Navbar */}
-      <div>
-        <Navbar
-          onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
-          onOpenNewBooking={() => {
-            setActiveTab('bookings');
-            setBookingCreateSignal((n) => n + 1);
-          }}
-          onOpenQuickInvoice={() => setQuickActionMode('invoice')}
-          onOpenQuickPayment={() => setQuickActionMode('payment')}
-          onOpenNewExpense={() => setIsNewExpenseOpen(true)}
-          onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
-          onSelectInvoice={(id) => handleOpenInvoice(id)}
-          onSelectCustomer={(id) => handleOpenCustomer(id)}
-          onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
-          onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
-          setActiveTab={setActiveTab}
-        />
-      </div>
+      <Navbar
+        onOpenNewWorkOrder={() => setIsNewWorkOrderOpen(true)}
+        onOpenNewBooking={() => {
+          setActiveTab('bookings');
+          setBookingCreateSignal((n) => n + 1);
+        }}
+        onOpenQuickInvoice={() => setQuickActionMode('invoice')}
+        onOpenQuickPayment={() => setQuickActionMode('payment')}
+        onOpenNewExpense={() => setIsNewExpenseOpen(true)}
+        onSelectWorkOrder={(id) => handleOpenWorkOrder(id)}
+        onSelectInvoice={(id) => handleOpenInvoice(id)}
+        onSelectCustomer={(id) => handleOpenCustomer(id)}
+        onOpenNewCustomer={() => setIsNewCustomerOpen(true)}
+        onOpenNewSupplier={() => setIsNewSupplierOpen(true)}
+        setActiveTab={setActiveTab}
+      />
 
       {/* Main Container */}
-      <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 gap-6">
+      <div className="flex-1 flex max-w-7xl w-full min-w-0 mx-auto px-3 sm:px-6 pt-3 sm:pt-5 gap-4 sm:gap-6">
         {/* Desktop Sidebar */}
         <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
 
         {/* Main Workspace Dynamic Area */}
-        <main className="flex-1 min-w-0">
+        <main className="flex-1 min-w-0 pb-20 md:pb-6">
           <ErrorBoundary resetKey={activeTab} scopeLabel="هذه الصفحة">
             <Suspense fallback={<ViewFallback />}>
               {activeTab === 'dashboard' && (
@@ -317,7 +315,7 @@ export const AppContent: React.FC = () => {
 
       {/* Global Server Error Toast */}
       {toastError && (
-        <div className="fixed bottom-6 left-6 z-[110] max-w-md flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-900 border border-red-500/40 text-red-300 shadow-2xl text-xs font-bold">
+        <div className="fixed bottom-20 md:bottom-6 left-3 right-3 sm:right-auto sm:left-6 z-[110] sm:max-w-md flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-900 border border-red-500/40 text-red-300 shadow-2xl text-xs font-bold">
           <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
           <span className="flex-1">{toastError}</span>
           <button

@@ -304,20 +304,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className="space-y-6 pb-12">
       
       {/* Top Header & Quick Action Buttons */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#0F172A] p-5 rounded-3xl border border-slate-800">
-        <div>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#0F172A] p-4 sm:p-5 rounded-3xl border border-slate-800 min-w-0">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 text-xs font-bold text-orange-400 mb-1">
-            <Calendar className="w-3.5 h-3.5" /> {formatCairoArabicDate()}
+            <Calendar className="w-3.5 h-3.5 shrink-0" /> {formatCairoArabicDate()}
           </div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-white">لوحة التحكم - Car Service Zone</h2>
+          <h2 className="text-lg sm:text-2xl font-extrabold text-white leading-snug break-words">لوحة التحكم - Car Service Zone</h2>
           <p className="text-xs text-slate-400">متابعة الفحص، أوامر الصيانة، المخزون والإيرادات لحظياً</p>
         </div>
 
         {/* Quick Actions and Suggestion 1 Period Filter */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full xl:w-auto">
           {/* Suggestion 1: Period Filter Select Dropdown */}
-          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 px-3 py-2.5 rounded-2xl">
-            <Filter className="w-3.5 h-3.5 text-orange-400" />
+          <div className="flex items-center justify-center sm:justify-start gap-1.5 bg-slate-900 border border-slate-700 px-3 py-2.5 rounded-2xl min-w-0">
+            <Filter className="w-3.5 h-3.5 text-orange-400 shrink-0" />
             <select
               value={filterPeriod}
               onChange={(e) => {
@@ -326,7 +326,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setFilterPeriod(value);
                 }
               }}
-              className="bg-transparent border-none text-slate-200 text-xs font-bold focus:outline-none cursor-pointer pr-1"
+              className="bg-transparent border-none text-slate-200 text-xs font-bold focus:outline-none cursor-pointer pr-1 min-w-0 w-full sm:w-auto"
             >
               <option value="all" className="bg-slate-900 text-slate-200">جميع الأوقات</option>
               <option value="month" className="bg-slate-900 text-slate-200">آخر ٣٠ يوم</option>
@@ -338,49 +338,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* Suggestion 2: Print Report Button */}
           <button
             onClick={() => setTimeout(() => window.print(), 100)}
-            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all active:scale-95"
+            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3 sm:px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all active:scale-95 min-w-0"
             title="طباعة تقرير لوحة التحكم الحالي"
           >
-            <Printer className="w-4 h-4 text-orange-400" />
-            <span>طباعة التقرير</span>
+            <Printer className="w-4 h-4 text-orange-400 shrink-0" />
+            <span className="truncate">طباعة التقرير</span>
           </button>
 
           <button
             onClick={onOpenNewWorkOrder}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-lg shadow-orange-500/20 cursor-pointer transition-all active:scale-95"
+            className="col-span-2 sm:col-span-1 sm:flex-none flex items-center justify-center gap-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-bold text-xs px-4 py-2.5 rounded-2xl shadow-lg shadow-orange-500/20 cursor-pointer transition-all active:scale-95"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             <span>+ بطاقة خدمة جديدة</span>
           </button>
 
           <button
             onClick={onOpenNewExpense}
-            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all"
+            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3 sm:px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all min-w-0"
           >
-            <Wallet className="w-4 h-4 text-emerald-400" />
-            <span>تسجيل مصروفات</span>
+            <Wallet className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="truncate">تسجيل مصروفات</span>
           </button>
 
           <button
             onClick={onOpenNewPart}
-            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all"
+            className="flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-3 sm:px-3.5 py-2.5 rounded-2xl cursor-pointer transition-all min-w-0"
           >
-            <PackagePlus className="w-4 h-4 text-blue-400" />
-            <span>إضافة قطعة غيار</span>
+            <PackagePlus className="w-4 h-4 text-blue-400 shrink-0" />
+            <span className="truncate">إضافة قطعة غيار</span>
           </button>
         </div>
       </div>
 
       {/* KPI Stat Grid (4 Cards matching mockup image #1 & #2) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         
         {/* Card 1: Revenue (Filtered) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 relative overflow-hidden group hover:border-slate-700 transition-all">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 relative overflow-hidden group hover:border-slate-700 transition-all min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <span className="text-xs font-bold text-slate-400">
               {filterPeriod === 'today' ? 'إيرادات اليوم' : filterPeriod === 'week' ? 'إيرادات الأسبوع' : filterPeriod === 'month' ? 'إيرادات الشهر' : 'إجمالي الإيرادات'}
             </span>
-            <div className="w-9 h-9 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
               <TrendingUp className="w-5 h-5" />
             </div>
           </div>
@@ -390,19 +390,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <span className="text-xs font-bold text-emerald-400">{settings.currency}</span>
           </div>
-          <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
-            <span className="text-emerald-400 font-bold flex items-center gap-0.5">
-              <ArrowUpRight className="w-3.5 h-3.5" /> {filteredInvoices.length > 0 ? `${filteredInvoices.length} فواتير بالفترة` : 'لا توجد تحصيلات'}
+          <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
+            <span className="text-emerald-400 font-bold flex items-center gap-0.5 min-w-0 truncate">
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" /> {filteredInvoices.length > 0 ? `${filteredInvoices.length} فواتير بالفترة` : 'لا توجد تحصيلات'}
             </span>
-            <span>محدث الآن</span>
+            <span className="shrink-0">محدث الآن</span>
           </div>
         </div>
 
         {/* Card 2: Active Work Orders (Filtered) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 relative overflow-hidden group hover:border-slate-700 transition-all">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 relative overflow-hidden group hover:border-slate-700 transition-all min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <span className="text-xs font-bold text-slate-400">الوظائف النشطة</span>
-            <div className="w-9 h-9 rounded-2xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-400">
+            <div className="w-9 h-9 rounded-2xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-400 shrink-0">
               <Wrench className="w-5 h-5" />
             </div>
           </div>
@@ -412,17 +412,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <span className="text-xs text-slate-400">بطاقات بالفترة</span>
           </div>
-          <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
+          <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
             <span className="text-amber-400 font-bold">{readyWorkOrders.length} جاهزة للتسليم</span>
-            <span>{completionRate}% الإنجاز</span>
+            <span className="shrink-0">{completionRate}% الإنجاز</span>
           </div>
         </div>
 
         {/* Card 3: Pending / Waiting Parts */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 relative overflow-hidden group hover:border-slate-700 transition-all">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 relative overflow-hidden group hover:border-slate-700 transition-all min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <span className="text-xs font-bold text-slate-400">قطع غيار معلقة</span>
-            <div className="w-9 h-9 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+            <div className="w-9 h-9 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
               <Clock className="w-5 h-5" />
             </div>
           </div>
@@ -438,10 +438,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Card 4: Low Stock Alert */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 relative overflow-hidden group hover:border-slate-700 transition-all">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 relative overflow-hidden group hover:border-slate-700 transition-all min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <span className="text-xs font-bold text-slate-400">تنبيه المخزون المنخفض</span>
-            <div className="w-9 h-9 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400">
+            <div className="w-9 h-9 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 shrink-0">
               <AlertTriangle className="w-5 h-5" />
             </div>
           </div>
@@ -451,11 +451,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <span className="text-xs text-red-300 font-bold">عناصر حرجة</span>
           </div>
-          <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
-            <button onClick={() => setActiveTab('inventory')} className="text-orange-400 hover:underline font-bold flex items-center gap-1">
+          <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
+            <button onClick={() => setActiveTab('inventory')} className="text-orange-400 hover:underline font-bold flex items-center gap-1 shrink-0 cursor-pointer">
               عرض التفاصيل <ChevronLeft className="w-3 h-3" />
             </button>
-            <span>يلزم إعادة الطلب</span>
+            <span className="truncate">يلزم إعادة الطلب</span>
           </div>
         </div>
 
@@ -464,10 +464,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Detailed Monthly Net Profit & Monthly Expenses Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Card A: Detailed Monthly Net Profit */}
-        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-5 space-y-4 transition-all">
+        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-4 sm:p-5 space-y-4 transition-all min-w-0">
           <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="text-xs font-bold text-slate-400">صافي الربح الشهري</span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
                   {monthlyFinance.monthLabel}
@@ -514,7 +514,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {/* 3-Column Financial Breakdown */}
-          <div className="grid grid-cols-3 gap-2.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
               <span className="text-[10px] text-slate-400 font-bold block mb-1">الإيرادات المحصلة</span>
               <span className="font-extrabold text-blue-400 block">
@@ -589,11 +589,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Card B: Detailed Monthly Expenses */}
-        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-5 flex flex-col justify-between space-y-4 transition-all">
+        <div className="bg-[#0F172A] border border-slate-800 hover:border-slate-700 rounded-3xl p-4 sm:p-5 flex flex-col justify-between space-y-4 transition-all min-w-0">
           <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 mb-1">
                   <span className="text-xs font-bold text-slate-400">إجمالي المصروفات الشهرية</span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
                     {monthlyFinance.expenseCount} عملية
@@ -689,9 +689,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Recharts Analytics Dashboard */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         {/* Chart 1: Monthly Revenue (Area Chart) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-emerald-400" /> الإيرادات الشهرية
@@ -737,7 +737,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Chart 2: Most Frequent Repair Services (Horizontal Bar Chart) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Wrench className="w-4 h-4 text-orange-400" /> الخدمات الأكثر تكراراً
@@ -790,7 +790,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Chart 3: Current Inventory Stock Levels (Vertical Bar Chart) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <PackagePlus className="w-4 h-4 text-blue-400" /> مستويات المخزون الحالية
@@ -837,20 +837,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Main Section: Active Work Orders Table & Urgent Stock Box */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
         
         {/* Left Column (2/3): Recent Work Order Table (Matching Screenshot #1 & #2) */}
-        <div className="lg:col-span-2 bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
+        <div className="lg:col-span-2 bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Car className="w-4 h-4 text-orange-400" /> بطاقات الصيانة النشطة الأخيرة
+                <Car className="w-4 h-4 text-orange-400 shrink-0" /> بطاقات الصيانة النشطة الأخيرة
               </h3>
               <p className="text-xs text-slate-400">عرض السيارات قيد التنفيذ والفنيين المسؤولين</p>
             </div>
             <button
               onClick={() => setActiveTab('workorders')}
-              className="text-xs font-bold text-orange-400 hover:text-orange-300 flex items-center gap-1"
+              className="text-xs font-bold text-orange-400 hover:text-orange-300 flex items-center gap-1 shrink-0 cursor-pointer"
             >
               عرض الكل <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -863,7 +863,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 لا توجد بطاقات صيانة حالياً. انقر على زر "+ بطاقة خدمة جديدة" بالأعلى لإضافة أول سيارة.
               </div>
             ) : (
-              <table className="w-full text-right text-xs">
+              <table className="w-full min-w-[540px] text-right text-xs">
                 <thead>
                   <tr className="text-slate-400 border-b border-slate-800 bg-slate-900/50">
                     <th className="py-3 px-3 rounded-r-xl">رقم اللوحة / الكارت</th>
@@ -917,7 +917,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Right Column (1/3): Urgent Low Stock Alerts Box (Matching image #2) */}
-        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-5 space-y-4">
+        <div className="bg-[#0F172A] border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-400" /> تنبيهات المخزون العاجلة
@@ -1092,7 +1092,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Success Toast Notification */}
       {quickPOSuccess && (
-        <div className="fixed bottom-5 left-5 z-50 bg-slate-900 text-white font-bold text-xs px-4 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 border border-emerald-500/30 animate-pulse">
+        <div className="fixed bottom-20 md:bottom-5 left-3 right-3 sm:right-auto sm:left-5 z-50 bg-slate-900 text-white font-bold text-xs px-4 py-3.5 rounded-2xl shadow-2xl flex items-center gap-2 border border-emerald-500/30 animate-pulse">
           <span className="text-emerald-400 text-base">✓</span>
           <span className="text-slate-100">{quickPOSuccess}</span>
         </div>
