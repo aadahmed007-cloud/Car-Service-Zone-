@@ -1,12 +1,11 @@
 name: Build Windows EXE
 
 on:
-  workflow_dispatch: {}
   push:
-    branches: [main]
+    branches: [test/windows-packaging-2027-01-02]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
@@ -38,13 +37,3 @@ jobs:
           name: Car-Service-Zone-Windows
           path: |
             release/*.exe
-
-      - name: Publish/replace "latest" release with new EXE
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "Car Service Zone — أحدث نسخة (Build ${{ github.run_number }})"
-          files: release/*.exe
-          make_latest: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
